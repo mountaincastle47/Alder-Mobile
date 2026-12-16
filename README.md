@@ -35,10 +35,10 @@ Alder Mobile brings the clean architecture, smart stream resolution, and playbac
 
 ## Installation
 
-1. Download `Alder-Mobile-v1.4.apk` from the **[latest release](https://github.com/mountaincastle47/Alder-Mobile/releases/latest)** on your Android phone.
+1. Download `app-release.apk` from the **[latest release](https://github.com/mountaincastle47/Alder-Mobile/releases/latest)** on your Android phone.
 2. Tap the downloaded APK to install (allow installing from your browser/files app if prompted), or install via `adb`:
    ```sh
-   adb install -r Alder-Mobile-v1.4.apk
+   adb install -r app-release.apk
    ```
 3. Open **Alder**, create a profile, and sign in with Stremio directly in your phone's browser or via QR code.
 
