@@ -1,18 +1,25 @@
-<h1 align="center">Alder Mobile</h1>
+<div align="center">
+  <h1>Alder Mobile</h1>
+  <p><b>Native, touch-first Stremio client for Android phones — built with Kotlin, Jetpack Compose (Material 3), and Media3, adapted from <a href="https://github.com/aradhyas8/Alder">Alder</a> for Android TV.</b></p>
 
-<p align="center">
-  <b>Native, touch-first Stremio client for Android phones.</b><br>
-  Built with Kotlin, Jetpack Compose (Material 3), and Media3 — adapted from <a href="https://github.com/aradhyas8/Alder">Alder</a> for Android TV.
-</p>
+  <p>
+    <a href="https://github.com/mountaincastle47/Alder-Mobile/releases/latest">
+      <img src="https://img.shields.io/github/v/release/mountaincastle47/Alder-Mobile?label=Download%20APK&style=for-the-badge&color=44cc11" alt="Download Latest Release" />
+    </a>
+    <img src="https://img.shields.io/badge/Platform-Android%206.0%2B-0078d4?style=for-the-badge" alt="Android 6.0+" />
+    <a href="LICENSE">
+      <img src="https://img.shields.io/badge/License-GPL--3.0-blue?style=for-the-badge" alt="GPL-3.0 License" />
+    </a>
+  </p>
 
-<p align="center">
-  <a href="https://github.com/mountaincastle47/Alder-Mobile/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/mountaincastle47/Alder-Mobile?label=release"></a>
-  <img alt="Android 6.0+" src="https://img.shields.io/badge/Android-6.0%2B-3ddc84">
-  <img alt="Kotlin" src="https://img.shields.io/badge/Kotlin-2.2-7F52FF">
-  <img alt="Jetpack Compose" src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4">
-  <a href="LICENSE"><img alt="GPL-3.0 License" src="https://img.shields.io/badge/license-GPL--3.0-blue"></a>
-  <a href="https://buymeacoffee.com/fdjs3tizpw"><img alt="Buy Me a Coffee" src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-FFDD00?logo=buy-me-a-coffee&logoColor=black"></a>
-</p>
+  <p>
+    <a href="https://buymeacoffee.com/fdjs3tizpw">
+      <img src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black" alt="Buy Me a Coffee" />
+    </a>
+  </p>
+</div>
+
+---
 
 Alder Mobile brings the clean architecture, smart stream resolution, and playback engine of [Alder](https://github.com/aradhyas8/Alder) to Android phones in a native Jetpack Compose Material 3 interface. Your Stremio account, add-ons, library, and watch progress stay in sync across your devices.
 
