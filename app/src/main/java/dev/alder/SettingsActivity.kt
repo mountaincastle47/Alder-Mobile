@@ -1,0 +1,303 @@
+package dev.alder
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.app.ActivityManager
+import android.content.Intent
+import android.content.res.ColorStateList
+import android.os.Bundle
+import androidx.activity.compose.setContent
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import dev.alder.ui.setupEdgeToEdgeDark
+import android.view.Gravity
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import java.util.Locale
+
+/**
+ * Choices kept on this TV. Most are shared by every profile (they're about the TV and the sound system); taste (release
+ * type, dubs and audio language) is kept per profile under "key@profileId".
+ */
+object Settings {
+    private fun prefs(c: Context) = c.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    /** The language Alder shows ("es", "pt-BR", "ko"), for the whole app; empty follows the system language. */
+    fun appLanguage(c: Context): String {
+        val locales = androidx.appcompat.app.AppCompatDelegate.getApplicationLocales()
+        if (!locales.isEmpty) return locales[0]?.toLanguageTag().orEmpty()
+        return prefs(c).getString("appLanguage", "").orEmpty()
+    }
+
+    fun setAppLanguage(c: Context, tag: String) {
+        prefs(c).edit().putString("appLanguage", tag).apply()
+        val list = if (tag.isEmpty()) androidx.core.os.LocaleListCompat.getEmptyLocaleList()
+        else androidx.core.os.LocaleListCompat.forLanguageTags(tag)
+        androidx.appcompat.app.AppCompatDelegate.setApplicationLocales(list)
+    }
+    fun maxHeight(c: Context) = prefs(c).getInt("maxHeight", 0) // 0: no limit
+    fun displayHeight(c: Context) = prefs(c).getInt("displayHeight", 0) // 0: auto
+    fun maxSizeGb(c: Context) = prefs(c).getInt("maxSizeGb", 0) // 0: no limit
+    /** "": as the addon orders them, "dv" or "hdr10": that first, "off": plain releases only. */
+    fun hdrPref(c: Context): String {
+        val p = prefs(c)
+        if (!p.contains("hdrPref")) p.edit().putString("hdrPref", if (p.getBoolean("hdr", true)) "" else "off").remove("hdr").apply() // was On/Off
+        return p.getString("hdrPref", "").orEmpty()
+    }
+    fun hdr(c: Context) = hdrPref(c) != "off"
+    /** "": no preference, "remux", "encode" (smaller BluRay and web encodes) or "web". */
+    fun release(c: Context) = prefs(c).getString(profileKey(c, "release"), "").orEmpty()
+    /** "": no preference, "original": dubs last, "mine": the audio language first. */
+    fun dub(c: Context) = prefs(c).getString(profileKey(c, "dub"), "").orEmpty()
+    fun profileKey(c: Context, key: String) = "$key@${Profiles.active(c)?.id}"
+    /**
+     * Titles this profile hid from Continue Watching on this TV: id to {name, timeOffset}, so Settings can put them
+     * back. ponytail: this TV only; titles hidden in Stremio elsewhere aren't listed.
+     */
+    fun hidden(c: Context) = runCatching { org.json.JSONObject(prefs(c).getString(profileKey(c, "hidden"), null)!!) }
+        .getOrDefault(org.json.JSONObject())
+    fun setHidden(c: Context, all: org.json.JSONObject) = prefs(c).edit().putString(profileKey(c, "hidden"), all.toString()).apply()
+    fun blurThumbnails(c: Context) = prefs(c).getBoolean(profileKey(c, "blurThumbnails"), prefs(c).getBoolean("blurThumbnails", false))
+    fun hiddenRows(c: Context): Set<String> = prefs(c).getStringSet(profileKey(c, "hiddenRows"), emptySet()) ?: emptySet()
+    fun hideRow(c: Context, rowTitle: String) {
+        val current = hiddenRows(c).toMutableSet()
+        current.add(rowTitle)
+        prefs(c).edit().putStringSet(profileKey(c, "hiddenRows"), current).apply()
+    }
+    fun unhideRow(c: Context, rowTitle: String) {
+        val current = hiddenRows(c).toMutableSet()
+        current.remove(rowTitle)
+        prefs(c).edit().putStringSet(profileKey(c, "hiddenRows"), current).apply()
+    }
+    fun startTab(c: Context) = prefs(c).getString(profileKey(c, "startTab"), "home").orEmpty()
+    /** Whether a tab after Home shows in the top bar, by its id in [tabsFor]; hiding an add-on's tab keeps the add-on. */
+    fun tabShown(c: Context, id: String) = prefs(c).getBoolean(profileKey(c, tabKey(id)), true)
+    fun setTabShown(c: Context, id: String, shown: Boolean) = prefs(c).edit().putBoolean(profileKey(c, tabKey(id)), shown).apply()
+    // Movies, Shows and Live keep the keys of the switches they had before Settings › Tabs, so those choices carry over.
+    private fun tabKey(id: String) = when (id) {
+        "movies" -> "showMovies"
+        "shows" -> "showShows"
+        "live" -> "showLive"
+        "library" -> "showLibrary"
+        else -> "showTab:" + id.removePrefix("type:")
+    }
+    /** The tabs after Home in this profile's order ([orderTabs] fills in the ones it never placed). */
+    fun tabOrder(c: Context): List<String> =
+        runCatching { org.json.JSONArray(prefs(c).getString(profileKey(c, "tabOrder"), "[]")).strings() }.getOrDefault(emptyList())
+    fun setTabOrder(c: Context, ids: List<String>) = prefs(c).edit().putString(profileKey(c, "tabOrder"), org.json.JSONArray(ids).toString()).apply()
+    fun featuredHome(c: Context) = prefs(c).getBoolean(profileKey(c, "featuredHome"), false)
+    /** "imdb", "letterboxd" or "both"; Letterboxd needs [mdblistKey] and covers films only. */
+    fun ratings(c: Context) = prefs(c).getString("ratings", "imdb").orEmpty().ifEmpty { "imdb" }
+    /** Series badge rule for [Library.newEpisodeCount]: "aired", "season" or "off". */
+    fun episodeBadges(c: Context) = prefs(c).getString("episodeBadges", "aired").orEmpty().ifEmpty { "aired" }
+    fun mdblistKey(c: Context) = prefs(c).getString("mdblistKey", "").orEmpty()
+    fun setMdblistKey(c: Context, key: String) = prefs(c).edit().putString("mdblistKey", key.trim()).apply()
+    /** Letterboxd is asked for only when it can show: a film, a key, and a pick that includes it. */
+    fun wantsLetterboxd(c: Context, type: String, id: String) =
+        type == "movie" && id.startsWith("tt") && ratings(c) != "imdb" && mdblistKey(c).isNotEmpty()
+    /** A removed profile's taste goes with it, so a new profile in its place starts with none. */
+    fun forget(c: Context, profileId: String) = forgetPrefs(prefs(c), profileId)
+
+    internal fun forgetPrefs(prefs: SharedPreferences, profileId: String) = prefs.edit().apply {
+        listOf(
+            "release", "dub", "audioLang", "audioFallback", "subLang", "subPref", "hidden", "blurThumbnails",
+            "hiddenRows", "startTab", "showMovies", "showShows", "showLive", "showLibrary",
+            "tabOrder", "featuredHome", "recentSubLangs", "recentAudioLangs",
+        ).forEach { remove("$it@$profileId") }
+        prefs.all.keys.filter { (it.startsWith("title:") || it.startsWith("showTab:")) && it.endsWith("@$profileId") }.forEach(::remove)
+    }.apply()
+
+    /**
+     * What the viewer picked in the player's Audio & subtitles and speed for one title (a series' episodes share it), so the next
+     * episode and a resume start the same way. Language codes; subtitles "" is Off; null where nothing was picked.
+     * [subtitle]: the exact subtitle picked for video [subtitleVideo] ("addon:<url>" or "file:<track id>"), as Stremio
+     * keeps it per video. [speed] is the playback speed, 1 when never changed.
+     */
+    class TitleChoice(val audio: String?, val subtitles: String?, val subtitleVideo: String? = null, val subtitle: String? = null, val speed: Float = 1f)
+
+    fun titleChoice(c: Context, metaId: String): TitleChoice? = prefs(c).getString(profileKey(c, "title:$metaId"), null)
+        ?.let { runCatching { org.json.JSONObject(it) }.getOrNull() }
+        ?.let { TitleChoice(it.text("audio"), if (it.has("subtitles")) it.optString("subtitles") else null,
+            it.text("subtitleVideo"), it.text("subtitle"), it.optDouble("speed", 1.0).toFloat()) }
+
+    fun pickedInPlayer(c: Context, metaId: String, audio: String? = null, subtitles: String? = null,
+                       video: String? = null, subtitle: String? = null, speed: Float? = null) {
+        val key = profileKey(c, "title:$metaId")
+        val json = prefs(c).getString(key, null)?.let { runCatching { org.json.JSONObject(it) }.getOrNull() } ?: org.json.JSONObject()
+        audio?.let { json.put("audio", it) }
+        subtitles?.let { json.put("subtitles", it) }
+        speed?.let { json.put("speed", it.toDouble()) }
+        video?.let { json.put("subtitleVideo", it).put("subtitle", subtitle.orEmpty()) }
+        prefs(c).edit().putString(key, json.toString()).apply()
+    }
+    fun alwaysList(c: Context) = prefs(c).getBoolean("alwaysList", false)
+    /** Settings › Source list: true shows each source as its add-on wrote it, in a wider list. */
+    fun addonText(c: Context) = prefs(c).getBoolean("addonText", false)
+    fun matchFrameRate(c: Context) = prefs(c).getBoolean("matchFrameRate", true)
+    fun decodeAudio(c: Context) = prefs(c).getBoolean("decodeAudio", false)
+    /** Settings › Text and poster size, for this TV: 1 is the House Lights size, more makes every screen bigger. */
+    fun uiScale(c: Context) = prefs(c).getInt("uiScale", 100).coerceIn(100, 115) / 100f
+    /** Settings › Video player: null plays in Alder, else the package of the video app each source goes to. */
+    fun externalPlayer(c: Context) = prefs(c).getString("videoPlayer", "").orEmpty().ifEmpty { null }
+    fun clearDialogue(c: Context) = prefs(c).getBoolean("clearDialogue", false)
+    fun setClearDialogue(c: Context, on: Boolean) = prefs(c).edit().putBoolean("clearDialogue", on).apply()
+    /** "on", "foreign" (only when audio differs or forced), "off". Migrates old Boolean "subtitles". */
+    fun subPref(c: Context): String {
+        val p = prefs(c)
+        val key = profileKey(c, "subPref")
+        val oldKey = "subtitles"
+        if (!p.contains(key)) {
+            val fallback = if (p.contains(oldKey)) {
+                val oldBool = runCatching { p.getBoolean(oldKey, true) }.getOrDefault(true)
+                if (oldBool) "on" else "off"
+            } else "on"
+            p.edit().putString(key, fallback).remove(oldKey).apply()
+        }
+        return p.getString(key, "on").orEmpty().ifEmpty { "on" }
+    }
+    fun subtitles(c: Context) = subPref(c) != "off"
+    /** Two-letter code of the dub to start with: the TV's language unless one is picked. */
+    fun audioLanguage(c: Context): String = prefs(c).getString(profileKey(c, "audioLang"), prefs(c).getString("audioLang", ""))
+        .orEmpty().ifEmpty { Languages.code(Locale.getDefault().toLanguageTag()) ?: "en" }
+    fun preferredAudio(c: Context, metaId: String?): String = metaId?.let { titleChoice(c, it)?.audio } ?: audioLanguage(c)
+    fun fallbackAudio(c: Context): String = prefs(c).getString(profileKey(c, "audioFallback"), "en").orEmpty()
+    /** Two-letter code of the subtitles to start with: the TV's language unless one is picked. */
+    fun subtitleLanguage(c: Context): String = prefs(c).getString(profileKey(c, "subLang"), "")
+        .orEmpty().ifEmpty { Languages.code(Locale.getDefault().toLanguageTag()) ?: "en" }
+    fun subtitleSize(c: Context) = prefs(c).getInt("subSize", 100) // percent of Media3's default size
+    fun subtitleColorName(c: Context): String = prefs(c).getString("subColor", "white").orEmpty().ifEmpty { "white" }
+    fun subtitleColor(c: Context) = subtitleColorValue(subtitleColorName(c))
+    /** The player's picture: "fit" (whole picture, bars), "zoom" (fills the screen, crops) or "stretch". */
+    fun pictureFit(c: Context) = prefs(c).getString("pictureFit", "fit").orEmpty().ifEmpty { "fit" }
+    fun setPictureFit(c: Context, fit: String) = prefs(c).edit().putString("pictureFit", fit).apply()
+    fun subtitleBackground(c: Context) = prefs(c).getBoolean("subBackground", true)
+    fun setSubtitleSize(c: Context, size: Int) = prefs(c).edit().putInt("subSize", size).apply()
+    fun setSubtitleColor(c: Context, color: String) = prefs(c).edit().putString("subColor", color).apply()
+    fun setSubtitleBackground(c: Context, on: Boolean) = prefs(c).edit().putBoolean("subBackground", on).apply()
+
+    fun recentSubtitles(c: Context): List<String> = runCatching {
+        val raw = prefs(c).getString(profileKey(c, "recentSubLangs"), null) ?: return emptyList()
+        val arr = org.json.JSONArray(raw)
+        (0 until arr.length()).map { arr.getString(it) }
+    }.getOrDefault(emptyList())
+
+    fun addRecentSubtitle(c: Context, langCode: String) {
+        val updated = updateRecentLanguages(recentSubtitles(c), langCode, 3)
+        prefs(c).edit().putString(profileKey(c, "recentSubLangs"), org.json.JSONArray(updated).toString()).apply()
+    }
+
+    fun recentAudio(c: Context): List<String> = runCatching {
+        val raw = prefs(c).getString(profileKey(c, "recentAudioLangs"), null) ?: return emptyList()
+        val arr = org.json.JSONArray(raw)
+        (0 until arr.length()).map { arr.getString(it) }
+    }.getOrDefault(emptyList())
+
+    fun addRecentAudio(c: Context, langCode: String) {
+        val updated = updateRecentLanguages(recentAudio(c), langCode, 3)
+        prefs(c).edit().putString(profileKey(c, "recentAudioLangs"), org.json.JSONArray(updated).toString()).apply()
+    }
+}
+
+/** ARGB color for subtitle text from a preference name. */
+fun subtitleColorValue(name: String): Int = when (name.trim().lowercase()) {
+    "gray" -> 0xFFBFBFBF.toInt()
+    "yellow" -> 0xFFFFE600.toInt()
+    "cyan" -> 0xFF00FFFF.toInt()
+    "cream" -> 0xFFFFF5C0.toInt()
+    "warm_white", "warm white", "warmwhite" -> 0xFFF3EEE6.toInt()
+    else -> 0xFFFFFFFF.toInt()
+}
+
+/**
+ * Every source writes languages its own way: the TV "es", a file's track "spa" or "es-MX", OpenSubtitles "spa", "ger"
+ * or "pob", some add-ons "Spanish". [code] turns any of them into one code, so all comparisons go through it: two
+ * letters, except Brazilian Portuguese ("pt-BR"), which OpenSubtitles keeps apart from Portugal's.
+ */
+object Languages {
+    const val BRAZIL = "pt-BR"
+    // ISO 639-2/B codes (OpenSubtitles sends these) where they differ from 639-2/T, OpenSubtitles' own, and Java's old ones.
+    private val aliases = mapOf("alb" to "sq", "arm" to "hy", "baq" to "eu", "bur" to "my", "chi" to "zh", "cze" to "cs",
+        "dut" to "nl", "fre" to "fr", "geo" to "ka", "ger" to "de", "gre" to "el", "ice" to "is", "mac" to "mk", "mao" to "mi",
+        "may" to "ms", "per" to "fa", "spl" to "es", "rum" to "ro", "slo" to "sk", "tib" to "bo", "wel" to "cy", "pom" to "pt",
+        "scc" to "sr", "scr" to "hr", "ze" to "zh", "zht" to "zh", "zhe" to "zh", "iw" to "he", "in" to "id", "ji" to "yi")
+    private val brazilian = setOf("pob", "pb", "ptbr", "brazilian", "brazilian portuguese", "portuguese (brazil)",
+        "portuguese (brazilian)", "portuguese (br)")
+    private val iso by lazy { Locale.getISOLanguages().map { aliases[it] ?: it }.distinct() }
+    private val threeLetter by lazy { iso.associateBy { runCatching { Locale(it).isO3Language }.getOrDefault(it) } }
+    private val englishNames by lazy { iso.associateBy { Locale(it).getDisplayLanguage(Locale.ENGLISH).lowercase() } }
+    private val common = listOf("en", "es", "fr", "de", "pt", BRAZIL, "it", "hi", "ar", "ja", "ko", "zh", "ru")
+
+    /** The code ("es", "pt-BR"), or null for none or unknown ("und"). */
+    fun code(raw: String?): String? {
+        val s = raw?.trim()?.lowercase()?.replace('_', '-')?.ifEmpty { null } ?: return null
+        if (s in brazilian) return BRAZIL
+        val parts = s.split('-')
+        val base = parts[0].let { aliases[it] ?: when (it.length) {
+            2 -> it.takeIf { it in iso }
+            3 -> threeLetter[it]
+            else -> englishNames[it]
+        } } ?: return null
+        return if (base == "pt" && parts.getOrNull(1) == "br") BRAZIL else base
+    }
+    /** "pt-BR" -> "pt". */
+    fun base(code: String) = code.substringBefore('-')
+    fun same(a: String?, b: String?) = code(a).let { it != null && it == code(b) }
+    /** 2 for the same language, 1 for the same language from another country (Portugal's for Brazil's), else 0. */
+    fun match(a: String?, b: String?): Int {
+        val x = code(a) ?: return 0
+        val y = code(b) ?: return 0
+        return if (x == y) 2 else if (base(x) == base(y)) 1 else 0
+    }
+    /** "Spanish", "Portuguese (Brazil)", in the TV's language. */
+    fun name(raw: String): String = (code(raw) ?: raw).let { c ->
+        val l = Locale.forLanguageTag(c)
+        (if (l.country.isEmpty()) l.getDisplayLanguage(Locale.getDefault()) else l.getDisplayName(Locale.getDefault()))
+            .ifBlank { c }.replaceFirstChar { it.titlecase(Locale.getDefault()) }
+    }
+    /** Every language, the common ones first, the rest by name. */
+    val all: List<String> by lazy { common + iso.filter { it !in common && name(it) != it }.sortedBy(::name) }
+}
+
+internal fun nextSettingIndex(current: Int, size: Int, direction: Int): Int {
+    require(size > 0 && direction in -1..1 && direction != 0)
+    return if (current < 0) if (direction < 0) size - 1 else 0 else (current + direction + size) % size
+}
+
+
+class SettingsActivity : androidx.appcompat.app.AppCompatActivity() {
+    @androidx.compose.material3.ExperimentalMaterial3Api
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setupEdgeToEdgeDark()
+        dev.alder.ui.initAlderNetworkAndCache(this)
+        setContent {
+            dev.alder.ui.AlderTheme {
+                androidx.compose.material3.Scaffold(
+                    containerColor = dev.alder.ui.AlderColors.Base,
+                    topBar = {
+                        androidx.compose.material3.TopAppBar(
+                            title = { androidx.compose.material3.Text(getString(R.string.menu_settings)) },
+                            navigationIcon = {
+                                androidx.compose.material3.IconButton(onClick = ::finish) {
+                                    androidx.compose.material3.Icon(
+                                        Icons.AutoMirrored.Rounded.ArrowBack,
+                                        contentDescription = getString(R.string.key_back),
+                                    )
+                                }
+                            },
+                            colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(
+                                containerColor = dev.alder.ui.AlderColors.Base,
+                                titleContentColor = dev.alder.ui.AlderColors.TextPrimary,
+                            ),
+                        )
+                    },
+                ) { padding ->
+                    dev.alder.ui.SettingsScreen(contentPadding = padding)
+                }
+            }
+        }
+    }
+}

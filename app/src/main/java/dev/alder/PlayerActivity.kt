@@ -1,0 +1,1255 @@
+package dev.alder
+
+import android.app.Activity
+import android.app.PictureInPictureParams
+import android.content.Context
+import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Color as AndroidColor
+import android.media.AudioManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.util.Rational
+import android.view.WindowManager
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.OptIn
+import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.Brightness6
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Forward10
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PictureInPictureAlt
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Replay10
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.mp3.Mp3Extractor
+import androidx.media3.ui.CaptionStyleCompat
+import androidx.media3.ui.PlayerView
+import dev.alder.ui.AlderColors
+import dev.alder.ui.AlderTheme
+import dev.alder.ui.formatDurationMs
+import dev.alder.ui.initAlderNetworkAndCache
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import kotlin.math.abs
+
+@OptIn(UnstableApi::class)
+class PlayerActivity : AppCompatActivity() {
+    private lateinit var player: ExoPlayer
+    private lateinit var trackSelector: DefaultTrackSelector
+    private var dialogueAudioProcessor: DialogueAudioProcessor? = null
+    private var openedSource: Opened? = null
+    private var resolverCancel: Cancellable? = null
+    private val checkpoint = PlaybackCheckpoint()
+
+    private var authKey: String? = null
+    private var metaId: String = ""
+    private var type: String = "movie"
+    private var videoId: String = ""
+    private var titleName: String = ""
+    private var episodeLabel: String? = null
+    private var isTrailer: Boolean = false
+    private var libraryItem: JSONObject? = null
+    private var videos: List<Video> = emptyList()
+
+    private val sourcesQueue = mutableListOf<PlaybackSource>()
+    private var sourceIndex = 0
+    private var currentStream: Stream? = null
+    private var resumePositionMs = 0L
+
+    private var isPlayingState by mutableStateOf(false)
+    private var isBufferingState by mutableStateOf(true)
+    private var durationState by mutableLongStateOf(0L)
+    private var positionState by mutableLongStateOf(0L)
+    private var statusMessageState by mutableStateOf("")
+    private var errorMessageState by mutableStateOf<String?>(null)
+    private var inPipModeState by mutableStateOf(false)
+    private var pictureFitState by mutableStateOf("fit")
+    private var timelineMarkersState by mutableStateOf<List<Marker>>(emptyList())
+    private var addonSubtitlesState by mutableStateOf<List<Subtitle>>(emptyList())
+    private var selectedAddonSubtitleState by mutableStateOf<Subtitle?>(null)
+    private var currentTracksState by mutableStateOf(Tracks.EMPTY)
+    private var currentMediaSourceFactory: DefaultMediaSourceFactory? = null
+
+    private val externalPlayerLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        val (pos, dur) = ExternalPlayer.result(res.data)
+        val key = authKey
+        if (!isTrailer && key != null && dur > 0L) {
+            checkpoint.commitExternal(true) {
+                val item = libraryItem ?: Library.newItem(metaId, type, titleName, intent.getStringExtra("poster"))
+                val snapshot = JSONObject(item.toString())
+                if (pos >= dur * 0.9) {
+                    Library.stopped(snapshot, nextEpisode()?.id)
+                } else {
+                    Library.record(snapshot, videoId, pos, dur, 0L)
+                }
+                libraryItem = snapshot
+                Screen.pool.execute { runCatching { Stremio.saveLibrary(key, listOf(snapshot)) } }
+            }
+        }
+        finish()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        initAlderNetworkAndCache(this)
+        hideSystemBars()
+
+        authKey = Profiles.active(this)?.authKey
+        metaId = intent.getStringExtra("id") ?: ""
+        type = intent.getStringExtra("type") ?: "movie"
+        videoId = intent.getStringExtra("videoId") ?: metaId
+        titleName = intent.getStringExtra("name") ?: ""
+        episodeLabel = intent.getStringExtra("episode")
+        isTrailer = intent.getBooleanExtra("trailer", false)
+        resumePositionMs = intent.getLongExtra("resumeAt", 0L)
+        pictureFitState = Settings.pictureFit(this)
+
+        videos = intent.getStringExtra("videos")?.let { raw ->
+            runCatching {
+                JSONArray(raw).objects().map { o ->
+                    Video(
+                        id = o.optString("id"),
+                        title = o.optString("title"),
+                        season = o.optInt("season"),
+                        episode = o.optInt("episode"),
+                        thumbnail = o.optString("thumbnail").ifEmpty { null },
+                        overview = null,
+                        released = o.optString("released").ifEmpty { null },
+                    )
+                }
+            }.getOrDefault(emptyList())
+        } ?: emptyList()
+
+        setupExoPlayer()
+        loadInitialSources()
+        loadLibraryAndSegments()
+
+        setContent {
+            AlderTheme {
+                PlayerScreen()
+            }
+        }
+    }
+
+    private fun hideSystemBars() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+    }
+
+    private fun setupExoPlayer() {
+        trackSelector = DefaultTrackSelector(this).apply {
+            parameters = buildUponParameters()
+                .setPreferredAudioLanguage(Settings.preferredAudio(this@PlayerActivity, metaId))
+                .setPreferredTextLanguage(
+                    if (Settings.subtitles(this@PlayerActivity)) Settings.subtitleLanguage(this@PlayerActivity) else null
+                )
+                .build()
+        }
+
+        val processor = DialogueAudioProcessor().apply {
+            enabled = Settings.clearDialogue(this@PlayerActivity)
+        }
+        dialogueAudioProcessor = processor
+
+        val renderersFactory = object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean,
+            ): AudioSink = DefaultAudioSink.Builder(context)
+                .setAudioProcessors(arrayOf(processor))
+                .build()
+        }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+
+        val loadControlBuilder = DefaultLoadControl.Builder()
+        bufferBytesFor(Runtime.getRuntime().maxMemory())?.let { bytes ->
+            loadControlBuilder.setTargetBufferBytes(bytes)
+        }
+
+        player = ExoPlayer.Builder(this, renderersFactory)
+            .setTrackSelector(trackSelector)
+            .setLoadControl(loadControlBuilder.build())
+            .build()
+
+        player.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                isPlayingState = isPlaying
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                isBufferingState = playbackState == Player.STATE_BUFFERING
+                if (playbackState == Player.STATE_READY) {
+                    durationState = player.duration.coerceAtLeast(0L)
+                    errorMessageState = null
+                } else if (playbackState == Player.STATE_ENDED) {
+                    saveProgress(ended = true)
+                    val nextEp = nextEpisode()
+                    if (nextEp != null && !isTrailer) {
+                        playEpisode(nextEp)
+                    } else {
+                        finish()
+                    }
+                }
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                currentTracksState = tracks
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                if (sourceIndex + 1 < sourcesQueue.size) {
+                    sourceIndex++
+                    openCurrentSource(player.currentPosition.coerceAtLeast(resumePositionMs))
+                } else {
+                    isBufferingState = false
+                    errorMessageState = error.localizedMessage ?: getString(R.string.player_playback_failed)
+                }
+            }
+        })
+    }
+
+    private fun loadInitialSources() {
+        val rawSources = intent.getStringExtra("sources")
+        if (!rawSources.isNullOrBlank()) {
+            val parsed = runCatching {
+                JSONArray(rawSources).objects().mapNotNull { Stream.from(it, supportsTorrentPlayback) }
+            }.getOrDefault(emptyList())
+            if (parsed.isNotEmpty()) {
+                sourcesQueue.clear()
+                sourcesQueue.addAll(parsed.map { PlaybackSource(it) })
+                sourceIndex = 0
+                openCurrentSource(resumePositionMs)
+                return
+            }
+        }
+
+        statusMessageState = getString(R.string.finding_sources)
+        isBufferingState = true
+        resolverCancel = StreamsResolver.resolve(
+            context = this,
+            type = type,
+            videoId = videoId,
+            metaId = metaId,
+            authKey = authKey,
+            onPreferredReady = { list ->
+                if (sourcesQueue.isEmpty() && list.isNotEmpty()) {
+                    sourcesQueue.addAll(list)
+                    sourceIndex = 0
+                    openCurrentSource(resumePositionMs)
+                }
+            },
+            onReady = { list ->
+                if (sourcesQueue.isEmpty() && list.isNotEmpty()) {
+                    sourcesQueue.addAll(list)
+                    sourceIndex = 0
+                    openCurrentSource(resumePositionMs)
+                }
+            },
+            onFallback = {
+                isBufferingState = false
+                errorMessageState = getString(R.string.streams_none_playable)
+            },
+        )
+    }
+
+    private fun openCurrentSource(positionMs: Long) {
+        val attempt = sourcesQueue.getOrNull(sourceIndex) ?: return
+        currentStream = attempt.stream
+        isBufferingState = true
+        errorMessageState = null
+        statusMessageState = getString(if (attempt.stream.torrent != null) R.string.player_starting_torrent else R.string.player_loading_stream)
+
+        val epPair = episodeNumbers(videoId)
+        Screen.pool.execute {
+            val res = runCatching { attempt.stream.open(this, epPair) { isDestroyed } }
+            runOnUiThread {
+                if (isDestroyed) {
+                    res.getOrNull()?.close()
+                    return@runOnUiThread
+                }
+                res.onFailure { err ->
+                    if (sourceIndex + 1 < sourcesQueue.size) {
+                        sourceIndex++
+                        openCurrentSource(positionMs)
+                    } else {
+                        isBufferingState = false
+                        errorMessageState = err.message ?: getString(R.string.player_open_failed)
+                    }
+                }.onSuccess { opened ->
+                    openedSource?.close()
+                    openedSource = opened
+
+                    val externalApp = Settings.externalPlayer(this)
+                    if (externalApp != null) {
+                        checkpoint.onHandOffStarted()
+                        val extIntent = ExternalPlayer.intent(
+                            url = opened.url,
+                            title = titleName,
+                            headers = opened.headers,
+                            resumeMs = positionMs,
+                            subtitle = null,
+                            app = externalApp,
+                        )
+                        runCatching { externalPlayerLauncher.launch(extIntent) }
+                            .onFailure {
+                                checkpoint.onHandOffCancelled()
+                                Toast.makeText(this, getString(R.string.player_external_failed), Toast.LENGTH_SHORT).show()
+                            }
+                        return@onSuccess
+                    }
+
+                    val httpFactory = DefaultHttpDataSource.Factory()
+                        .setUserAgent(Http.userAgent)
+                        .setConnectTimeoutMs(10_000)
+                        .setReadTimeoutMs(opened.readTimeoutMs)
+                        .setAllowCrossProtocolRedirects(true)
+                        .apply {
+                            if (opened.headers.isNotEmpty()) setDefaultRequestProperties(opened.headers)
+                        }
+                    val dsFactory = DefaultDataSource.Factory(this, httpFactory)
+                    val extractors = DefaultExtractorsFactory().setMp3ExtractorFlags(Mp3Extractor.FLAG_DISABLE_ID3_METADATA)
+                    val mediaSourceFactory = DefaultMediaSourceFactory(dsFactory, extractors)
+                    currentMediaSourceFactory = mediaSourceFactory
+
+                    applyMediaItem(opened, attempt.stream, positionMs, playWhenReady = true, addonSub = selectedAddonSubtitleState)
+                    fetchAddonSubtitles(attempt.stream)
+                }
+            }
+        }
+    }
+
+    private fun applyMediaItem(opened: Opened, stream: Stream?, positionMs: Long, playWhenReady: Boolean, addonSub: Subtitle?) {
+        val mediaSourceFactory = currentMediaSourceFactory ?: return
+        val mediaItemBuilder = MediaItem.Builder().setUri(opened.url)
+        if (stream?.url?.contains(".m3u8", ignoreCase = true) == true) {
+            mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+        }
+        if (addonSub != null) {
+            val subConfig = MediaItem.SubtitleConfiguration.Builder(Uri.parse(addonSub.url))
+                .setMimeType(addonSub.mimeType)
+                .setLanguage(addonSub.lang)
+                .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                .build()
+            mediaItemBuilder.setSubtitleConfigurations(listOf(subConfig))
+        }
+        player.setMediaSource(mediaSourceFactory.createMediaSource(mediaItemBuilder.build()))
+        if (positionMs > 0L) player.seekTo(positionMs)
+        player.prepare()
+        player.playWhenReady = playWhenReady
+    }
+
+    private fun fetchAddonSubtitles(stream: Stream) {
+        val key = authKey ?: return
+        Screen.pool.execute {
+            val subs = runCatching {
+                Stremio.addons(key)
+                    .filter { it.serves("subtitles", type, videoId) }
+                    .flatMap { addon -> runCatching { addon.subtitles(type, videoId, stream) }.getOrDefault(emptyList()) }
+            }.getOrDefault(emptyList())
+            runOnUiThread {
+                if (!isDestroyed) addonSubtitlesState = subs
+            }
+        }
+    }
+
+    private fun loadLibraryAndSegments() {
+        val key = authKey ?: return
+        Screen.pool.execute {
+            val lib = runCatching {
+                Stremio.library(key, listOf(metaId)).firstOrNull()
+                    ?: Stremio.savedLibrary(key)?.firstOrNull { it.optString("_id") == metaId }
+            }.getOrNull()
+            runOnUiThread { libraryItem = lib }
+
+            val ep = introDbEpisode(metaId, videoId, videos)
+            if (ep != null) {
+                val url = "https://api.introdb.app/segments?imdb_id=${ep.first}&season=${ep.second}&episode=${ep.third}"
+                val raw = Http.savedAnswer(url) ?: runCatching { Http.get(url, keep = true, timeoutMs = 4_000) }.getOrNull()
+                if (raw != null) {
+                    val markers = parseIntroDbMarkers(raw)
+                    runOnUiThread { timelineMarkersState = markers }
+                }
+            }
+        }
+    }
+
+    private fun parseIntroDbMarkers(raw: String): List<Marker> = runCatching {
+        val json = JSONObject(raw)
+        val out = mutableListOf<Marker>()
+        fun add(key: String, title: String, type: MarkerType) {
+            json.optJSONObject(key)?.let { seg ->
+                val start = seg.optLong("start_ms", -1L)
+                val end = seg.optLong("end_ms", -1L)
+                if (start >= 0L && end > start) out += Marker(start, title, type, end)
+            }
+        }
+        add("intro", "Intro", MarkerType.INTRO)
+        add("recap", "Recap", MarkerType.RECAP)
+        add("outro", "Credits", MarkerType.CREDITS)
+        out
+    }.getOrDefault(emptyList())
+
+    private fun nextEpisode(): Video? {
+        val idx = videos.indexOfFirst { it.id == videoId }
+        return if (idx >= 0 && idx + 1 < videos.size) videos[idx + 1] else null
+    }
+
+    private fun previousEpisode(): Video? {
+        val idx = videos.indexOfFirst { it.id == videoId }
+        return if (idx > 0) videos[idx - 1] else null
+    }
+
+    private fun playEpisode(ep: Video) {
+        saveProgress(ended = false)
+        val epLabel = listOfNotNull(episodeNumber(ep.season, ep.episode), ep.title.takeIf { it.isNotBlank() }).joinToString(" · ")
+        startActivity(
+            Intent(this, PlayerActivity::class.java)
+                .putExtras(intent)
+                .putExtra("videoId", ep.id)
+                .putExtra("episode", epLabel)
+                .apply {
+                    removeExtra("sources")
+                    removeExtra("resumeAt")
+                }
+        )
+        finish()
+    }
+
+    private fun saveProgress(ended: Boolean) {
+        if (isTrailer) return
+        val key = authKey ?: return
+        val dur = if (::player.isInitialized) player.duration.coerceAtLeast(0L) else 0L
+        val pos = if (::player.isInitialized) player.currentPosition.coerceAtLeast(0L) else resumePositionMs
+        if (dur <= 0L) return
+
+        val item = libraryItem ?: Library.newItem(metaId, type, titleName, intent.getStringExtra("poster"))
+        val snapshot = JSONObject(item.toString())
+        val nextId = nextEpisode()?.id
+        if (ended) {
+            Library.stopped(snapshot, nextId)
+        } else {
+            Library.record(snapshot, videoId, pos, dur, 0L)
+        }
+        libraryItem = snapshot
+        Screen.pool.execute {
+            runCatching { Stremio.saveLibrary(key, listOf(snapshot)) }
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && ::player.isInitialized && player.isPlaying) {
+            enterPip()
+        }
+    }
+
+    private fun enterPip() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val params = PictureInPictureParams.Builder()
+                .setAspectRatio(Rational(16, 9))
+                .build()
+            runCatching { enterPictureInPictureMode(params) }
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        inPipModeState = isInPictureInPictureMode
+        if (!isInPictureInPictureMode) {
+            hideSystemBars()
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
+        if (!inPip && ::player.isInitialized) {
+            checkpoint.captureResumeOnPause(player.playWhenReady, isFinishing)
+            saveProgress(ended = false)
+            player.pause()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        hideSystemBars()
+        if (::player.isInitialized && checkpoint.consumeResumeOnReturn(isFinishing, isDestroyed, player.playbackState == Player.STATE_READY)) {
+            player.play()
+        }
+    }
+
+    override fun onDestroy() {
+        resolverCancel?.cancel()
+        saveProgress(ended = false)
+        openedSource?.close()
+        if (::player.isInitialized) player.release()
+        super.onDestroy()
+    }
+
+    @Composable
+    private fun PlayerScreen() {
+        val context = LocalContext.current
+        val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+        val maxVolume = remember { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
+
+        var showControls by remember { mutableStateOf(true) }
+        var locked by remember { mutableStateOf(false) }
+        var showTracksSheet by remember { mutableStateOf(false) }
+        var seekFeedback by remember { mutableStateOf<String?>(null) }
+        var gestureHud by remember { mutableStateOf<Pair<Boolean, Float>?>(null) } // true=brightness, false=volume
+        var boxWidth by remember { mutableIntStateOf(1) }
+        var isScrubbing by remember { mutableStateOf(false) }
+        var scrubPosition by remember { mutableLongStateOf(0L) }
+        var playbackSpeed by remember { mutableFloatStateOf(1f) }
+        var clearDialogue by remember { mutableStateOf(Settings.clearDialogue(context)) }
+
+        val sourcePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+            if (res.resultCode == Activity.RESULT_OK) {
+                val raw = res.data?.getStringExtra("sources") ?: return@rememberLauncherForActivityResult
+                val parsed = runCatching { JSONArray(raw).objects().mapNotNull { Stream.from(it, supportsTorrentPlayback) } }.getOrDefault(emptyList())
+                if (parsed.isNotEmpty()) {
+                    sourcesQueue.clear()
+                    sourcesQueue.addAll(parsed.map { PlaybackSource(it) })
+                    sourceIndex = 0
+                    openCurrentSource(player.currentPosition.coerceAtLeast(0L))
+                }
+            }
+        }
+
+        // Poll position while playing
+        LaunchedEffect(isPlayingState, isScrubbing) {
+            while (true) {
+                if (!isScrubbing && ::player.isInitialized) {
+                    positionState = player.currentPosition.coerceAtLeast(0L)
+                    val dur = player.duration
+                    if (dur > 0) durationState = dur
+                }
+                delay(500)
+            }
+        }
+
+        // Auto-hide controls
+        LaunchedEffect(showControls, isPlayingState, locked, showTracksSheet) {
+            if (showControls && isPlayingState && !locked && !showTracksSheet) {
+                delay(4000)
+                showControls = false
+            }
+        }
+
+        // Clear transient feedback
+        LaunchedEffect(seekFeedback) {
+            if (seekFeedback != null) {
+                delay(700)
+                seekFeedback = null
+            }
+        }
+        LaunchedEffect(gestureHud) {
+            if (gestureHud != null) {
+                delay(900)
+                gestureHud = null
+            }
+        }
+
+        val activeMarker = remember(positionState, timelineMarkersState) {
+            timelineMarkersState.firstOrNull { m ->
+                val end = m.endMs ?: return@firstOrNull false
+                m.type != MarkerType.CHAPTER && positionState in m.timeMs..end
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .onSizeChanged { boxWidth = it.width.coerceAtLeast(1) }
+                .pointerInput(locked, inPipModeState) {
+                    if (inPipModeState) return@pointerInput
+                    detectTapGestures(
+                        onTap = { showControls = !showControls },
+                        onDoubleTap = { offset ->
+                            if (locked) return@detectTapGestures
+                            val forward = offset.x > boxWidth / 2f
+                            val delta = if (forward) 10_000L else -10_000L
+                            val target = (player.currentPosition + delta).coerceIn(0L, durationState.coerceAtLeast(0L))
+                            player.seekTo(target)
+                            positionState = target
+                            seekFeedback = if (forward) "+10s" else "-10s"
+                        },
+                    )
+                }
+                .pointerInput(locked, inPipModeState) {
+                    if (locked || inPipModeState) return@pointerInput
+                    var dragStartX = 0f
+                    detectVerticalDragGestures(
+                        onDragStart = { offset -> dragStartX = offset.x },
+                        onVerticalDrag = { change, dragAmount ->
+                            change.consume()
+                            val deltaFraction = -dragAmount / 600f
+                            val isLeft = dragStartX < boxWidth / 2f
+                            if (isLeft) {
+                                val lp = window.attributes
+                                val current = if (lp.screenBrightness < 0f) 0.5f else lp.screenBrightness
+                                val next = (current + deltaFraction).coerceIn(0.05f, 1f)
+                                lp.screenBrightness = next
+                                window.attributes = lp
+                                gestureHud = true to next
+                            } else {
+                                val currentVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                                val nextFraction = ((currentVol.toFloat() / maxVolume) + deltaFraction).coerceIn(0f, 1f)
+                                val nextVol = (nextFraction * maxVolume).toInt().coerceIn(0, maxVolume)
+                                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, nextVol, 0)
+                                gestureHud = false to nextFraction
+                            }
+                        },
+                    )
+                },
+        ) {
+            // Media3 PlayerView
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        useController = false
+                        player = this@PlayerActivity.player
+                        resizeMode = resizeModeFor(pictureFitState)
+                        subtitleView?.apply {
+                            setApplyEmbeddedStyles(false)
+                            setApplyEmbeddedFontSizes(false)
+                            val color = Settings.subtitleColor(ctx)
+                            val bg = if (Settings.subtitleBackground(ctx)) 0x99000000.toInt() else AndroidColor.TRANSPARENT
+                            setStyle(
+                                CaptionStyleCompat(
+                                    color,
+                                    bg,
+                                    AndroidColor.TRANSPARENT,
+                                    CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
+                                    AndroidColor.BLACK,
+                                    null,
+                                )
+                            )
+                            setFractionalTextSize(0.0533f * (Settings.subtitleSize(ctx) / 100f))
+                        }
+                    }
+                },
+                update = { view ->
+                    view.resizeMode = resizeModeFor(pictureFitState)
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+
+            // Buffering / Loading
+            if (isBufferingState && !inPipModeState && errorMessageState == null) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.align(Alignment.Center),
+                ) {
+                    CircularProgressIndicator(color = AlderColors.Tungsten)
+                    if (player.playbackState == Player.STATE_IDLE) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(statusMessageState, color = AlderColors.TextPrimary, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+
+            // Error overlay
+            errorMessageState?.let { err ->
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(24.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(AlderColors.Surface.copy(alpha = 0.92f))
+                        .padding(20.dp),
+                ) {
+                    Text(err, color = AlderColors.Error, style = MaterialTheme.typography.bodyLarge)
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Button(
+                            onClick = { openCurrentSource(positionState) },
+                            colors = ButtonDefaults.buttonColors(containerColor = AlderColors.Tungsten, contentColor = AlderColors.Base),
+                        ) { Text(stringResource(R.string.action_retry)) }
+                        TextButton(onClick = ::finish) { Text(stringResource(R.string.action_close)) }
+                    }
+                }
+            }
+
+            // Double-tap seek indicator
+            seekFeedback?.let { label ->
+                Surface(
+                    color = AlderColors.Base.copy(alpha = 0.72f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.align(Alignment.Center),
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = AlderColors.Tungsten,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                    )
+                }
+            }
+
+            // Brightness / Volume gesture HUD
+            gestureHud?.let { (isBrightness, level) ->
+                Surface(
+                    color = AlderColors.Base.copy(alpha = 0.78f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.align(Alignment.Center),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (isBrightness) Icons.Rounded.Brightness6 else Icons.AutoMirrored.Rounded.VolumeUp,
+                            contentDescription = null,
+                            tint = AlderColors.Tungsten,
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text("${(level * 100).toInt()}%", style = MaterialTheme.typography.titleMedium)
+                    }
+                }
+            }
+
+            // Skip Intro / Outro Pill (shown even when controls are hidden)
+            if (activeMarker != null && activeMarker.endMs != null && !inPipModeState && !locked) {
+                Button(
+                    onClick = {
+                        val end = activeMarker.endMs
+                        player.seekTo(end)
+                        positionState = end
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = AlderColors.Surface.copy(alpha = 0.9f),
+                        contentColor = AlderColors.Tungsten,
+                    ),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .systemBarsPadding()
+                        .padding(end = 24.dp, bottom = if (showControls) 96.dp else 24.dp),
+                ) {
+                    Text(
+                        when (activeMarker.type) {
+                            MarkerType.INTRO -> stringResource(R.string.player_skip_intro)
+                            MarkerType.RECAP -> stringResource(R.string.player_skip_recap)
+                            MarkerType.CREDITS -> stringResource(R.string.player_skip_credits)
+                            MarkerType.CHAPTER -> stringResource(R.string.player_skip)
+                        }
+                    )
+                }
+            }
+
+            // Touch Controls Overlay
+            AnimatedVisibility(
+                visible = showControls && !inPipModeState,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                if (locked) {
+                    Box(modifier = Modifier.fillMaxSize().systemBarsPadding().padding(16.dp)) {
+                        IconButton(
+                            onClick = { locked = false },
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .clip(CircleShape)
+                                .background(AlderColors.Base.copy(alpha = 0.65f)),
+                        ) {
+                            Icon(Icons.Rounded.Lock, contentDescription = stringResource(R.string.player_unlock), tint = AlderColors.Tungsten)
+                        }
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    0f to AlderColors.Base.copy(alpha = 0.72f),
+                                    0.35f to Color.Transparent,
+                                    0.65f to Color.Transparent,
+                                    1f to AlderColors.Base.copy(alpha = 0.85f),
+                                )
+                            )
+                            .systemBarsPadding()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                    ) {
+                        // Top Bar
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+                        ) {
+                            IconButton(onClick = ::finish) {
+                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.key_back), tint = AlderColors.TextPrimary)
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = titleName,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (!episodeLabel.isNullOrBlank()) {
+                                    Text(
+                                        text = episodeLabel!!,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = AlderColors.TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = {
+                                    val next = when (pictureFitState) {
+                                        "fit" -> "zoom"
+                                        "zoom" -> "stretch"
+                                        else -> "fit"
+                                    }
+                                    pictureFitState = next
+                                    Settings.setPictureFit(context, next)
+                                    val fitLabel = context.getString(
+                                        when (next) {
+                                            "zoom" -> R.string.player_aspect_zoom
+                                            "stretch" -> R.string.player_aspect_stretch
+                                            else -> R.string.player_aspect_fit
+                                        }
+                                    )
+                                    Toast.makeText(context, context.getString(R.string.player_aspect_toast, fitLabel), Toast.LENGTH_SHORT).show()
+                                },
+                            ) {
+                                Icon(Icons.Rounded.AspectRatio, contentDescription = null, tint = AlderColors.TextPrimary)
+                            }
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                IconButton(onClick = ::enterPip) {
+                                    Icon(Icons.Rounded.PictureInPictureAlt, contentDescription = stringResource(R.string.player_pip), tint = AlderColors.TextPrimary)
+                                }
+                            }
+                            IconButton(onClick = { locked = true }) {
+                                Icon(Icons.Rounded.LockOpen, contentDescription = stringResource(R.string.player_lock), tint = AlderColors.TextPrimary)
+                            }
+                        }
+
+                        // Center Playback Controls
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(28.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.align(Alignment.Center),
+                        ) {
+                            previousEpisode()?.let { prev ->
+                                IconButton(onClick = { playEpisode(prev) }, modifier = Modifier.size(48.dp)) {
+                                    Icon(Icons.Rounded.SkipPrevious, contentDescription = stringResource(R.string.player_prev_episode), modifier = Modifier.size(32.dp))
+                                }
+                            }
+                            IconButton(
+                                onClick = {
+                                    val target = (player.currentPosition - 10_000L).coerceAtLeast(0L)
+                                    player.seekTo(target)
+                                    positionState = target
+                                },
+                                modifier = Modifier.size(52.dp),
+                            ) {
+                                Icon(Icons.Rounded.Replay10, contentDescription = stringResource(R.string.player_rewind_10), modifier = Modifier.size(36.dp))
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = AlderColors.Tungsten,
+                                modifier = Modifier
+                                    .size(64.dp)
+                                    .clip(CircleShape)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                    ) {
+                                        if (player.isPlaying) player.pause() else player.play()
+                                    },
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (isPlayingState) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                        contentDescription = stringResource(if (isPlayingState) R.string.player_cd_pause else R.string.player_cd_play),
+                                        tint = AlderColors.Base,
+                                        modifier = Modifier.size(38.dp),
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = {
+                                    val target = (player.currentPosition + 10_000L).coerceAtMost(durationState.coerceAtLeast(0L))
+                                    player.seekTo(target)
+                                    positionState = target
+                                },
+                                modifier = Modifier.size(52.dp),
+                            ) {
+                                Icon(Icons.Rounded.Forward10, contentDescription = stringResource(R.string.player_forward_10), modifier = Modifier.size(36.dp))
+                            }
+                            nextEpisode()?.let { next ->
+                                IconButton(onClick = { playEpisode(next) }, modifier = Modifier.size(48.dp)) {
+                                    Icon(Icons.Rounded.SkipNext, contentDescription = stringResource(R.string.player_next_episode), modifier = Modifier.size(32.dp))
+                                }
+                            }
+                        }
+
+                        // Bottom Scrub Bar & Track/Source Actions
+                        Column(
+                            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+                        ) {
+                            val displayPos = if (isScrubbing) scrubPosition else positionState
+                            val maxDur = durationState.coerceAtLeast(1L)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = formatDurationMs(displayPos),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = AlderColors.TextPrimary,
+                                )
+                                Slider(
+                                    value = displayPos.toFloat().coerceIn(0f, maxDur.toFloat()),
+                                    onValueChange = {
+                                        isScrubbing = true
+                                        scrubPosition = it.toLong()
+                                    },
+                                    onValueChangeFinished = {
+                                        player.seekTo(scrubPosition)
+                                        positionState = scrubPosition
+                                        isScrubbing = false
+                                    },
+                                    valueRange = 0f..maxDur.toFloat(),
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = AlderColors.Tungsten,
+                                        activeTrackColor = AlderColors.Tungsten,
+                                        inactiveTrackColor = AlderColors.TextTertiary.copy(alpha = 0.45f),
+                                    ),
+                                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                                )
+                                Text(
+                                    text = formatDurationMs(durationState),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = AlderColors.TextSecondary,
+                                )
+                            }
+
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                TextButton(onClick = { showTracksSheet = true }) {
+                                    Icon(Icons.Rounded.Subtitles, contentDescription = null, tint = AlderColors.TextPrimary, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(stringResource(R.string.player_audio_subtitles), color = AlderColors.TextPrimary)
+                                }
+                                TextButton(
+                                    onClick = {
+                                        val pickIntent = Intent(this@PlayerActivity, StreamsActivity::class.java)
+                                            .putExtras(intent)
+                                            .putExtra("pick", true)
+                                            .putExtra("forResult", true)
+                                        sourcePickerLauncher.launch(pickIntent)
+                                    },
+                                ) {
+                                    Icon(Icons.Rounded.Tune, contentDescription = null, tint = AlderColors.TextPrimary, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(stringResource(R.string.details_sources), color = AlderColors.TextPrimary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showTracksSheet) {
+            TracksAndSpeedSheet(
+                tracks = currentTracksState,
+                addonSubtitles = addonSubtitlesState,
+                selectedAddonSubtitle = selectedAddonSubtitleState,
+                playbackSpeed = playbackSpeed,
+                clearDialogue = clearDialogue,
+                onSelectAudio = { group ->
+                    trackSelector.parameters = trackSelector.buildUponParameters()
+                        .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, 0))
+                        .build()
+                },
+                onSelectText = { group ->
+                    val hadAddonSub = selectedAddonSubtitleState != null
+                    selectedAddonSubtitleState = null
+                    if (hadAddonSub) {
+                        openedSource?.let { opened ->
+                            applyMediaItem(opened, currentStream, player.currentPosition, player.playWhenReady, addonSub = null)
+                        }
+                    }
+                    if (group == null) {
+                        trackSelector.parameters = trackSelector.buildUponParameters()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                            .build()
+                    } else {
+                        trackSelector.parameters = trackSelector.buildUponParameters()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                            .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, 0))
+                            .build()
+                    }
+                },
+                onSelectAddonSubtitle = { sub ->
+                    selectedAddonSubtitleState = sub
+                    trackSelector.parameters = trackSelector.buildUponParameters()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                        .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                        .build()
+                    openedSource?.let { opened ->
+                        applyMediaItem(opened, currentStream, player.currentPosition, player.playWhenReady, addonSub = sub)
+                    }
+                },
+                onSelectSpeed = { speed ->
+                    playbackSpeed = speed
+                    player.setPlaybackSpeed(speed)
+                },
+                onToggleDialogue = { on ->
+                    clearDialogue = on
+                    Settings.setClearDialogue(context, on)
+                    dialogueAudioProcessor?.enabled = on
+                },
+                onDismiss = { showTracksSheet = false },
+            )
+        }
+    }
+}
+
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TracksAndSpeedSheet(
+    tracks: Tracks,
+    addonSubtitles: List<Subtitle>,
+    selectedAddonSubtitle: Subtitle?,
+    playbackSpeed: Float,
+    clearDialogue: Boolean,
+    onSelectAudio: (Tracks.Group) -> Unit,
+    onSelectText: (Tracks.Group?) -> Unit,
+    onSelectAddonSubtitle: (Subtitle) -> Unit,
+    onSelectSpeed: (Float) -> Unit,
+    onToggleDialogue: (Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val audioGroups = remember(tracks) { tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO } }
+    val textGroups = remember(tracks) { tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT } }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = AlderColors.Surface,
+    ) {
+        LazyColumn(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            item {
+                Text(stringResource(R.string.player_playback_tracks), style = MaterialTheme.typography.headlineSmall)
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(R.string.player_clear_dialogue), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                    Switch(
+                        checked = clearDialogue,
+                        onCheckedChange = onToggleDialogue,
+                        colors = SwitchDefaults.colors(checkedThumbColor = AlderColors.Base, checkedTrackColor = AlderColors.Tungsten),
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(stringResource(R.string.player_speed), style = MaterialTheme.typography.labelLarge, color = AlderColors.TextSecondary)
+                Spacer(Modifier.height(6.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)) { spd ->
+                        FilterChip(
+                            selected = abs(playbackSpeed - spd) < 0.01f,
+                            onClick = { onSelectSpeed(spd) },
+                            label = { Text("${spd}x") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = AlderColors.Tungsten,
+                                selectedLabelColor = AlderColors.Base,
+                            ),
+                        )
+                    }
+                }
+            }
+
+            if (audioGroups.isNotEmpty()) {
+                item {
+                    Spacer(Modifier.height(8.dp))
+                    Text(stringResource(R.string.player_audio), style = MaterialTheme.typography.labelLarge, color = AlderColors.TextSecondary)
+                }
+                items(audioGroups) { g ->
+                    val fmt = g.getTrackFormat(0)
+                    val label = listOfNotNull(
+                        fmt.language?.let { Languages.name(it) },
+                        fmt.label?.takeIf { it.isNotBlank() },
+                    ).distinct().joinToString(" · ").ifEmpty { stringResource(R.string.player_track_default) }
+                    TrackOptionRow(label = label, selected = g.isSelected, onClick = { onSelectAudio(g) })
+                }
+            }
+
+            item {
+                Spacer(Modifier.height(8.dp))
+                Text(stringResource(R.string.player_subtitles), style = MaterialTheme.typography.labelLarge, color = AlderColors.TextSecondary)
+            }
+            item {
+                val noneSelected = selectedAddonSubtitle == null && textGroups.none { it.isSelected }
+                TrackOptionRow(label = stringResource(R.string.player_subtitles_off), selected = noneSelected, onClick = { onSelectText(null) })
+            }
+            items(textGroups) { g ->
+                val fmt = g.getTrackFormat(0)
+                val label = listOfNotNull(
+                    fmt.language?.let { Languages.name(it) },
+                    fmt.label?.takeIf { it.isNotBlank() },
+                ).distinct().joinToString(" · ").ifEmpty { stringResource(R.string.player_subtitles) }
+                TrackOptionRow(label = label, selected = selectedAddonSubtitle == null && g.isSelected, onClick = { onSelectText(g) })
+            }
+            if (addonSubtitles.isNotEmpty()) {
+                item {
+                    Spacer(Modifier.height(8.dp))
+                    Text(stringResource(R.string.player_addon_subtitles), style = MaterialTheme.typography.labelLarge, color = AlderColors.TextSecondary)
+                }
+                items(addonSubtitles) { sub ->
+                    val label = listOf(sub.language, sub.addon).filter { it.isNotBlank() }.joinToString(" · ")
+                    TrackOptionRow(
+                        label = label,
+                        selected = selectedAddonSubtitle?.url == sub.url,
+                        onClick = { onSelectAddonSubtitle(sub) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrackOptionRow(label: String, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (selected) AlderColors.SurfaceHighlight else AlderColors.SurfaceElevated)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge,
+            color = if (selected) AlderColors.Tungsten else AlderColors.TextPrimary,
+            modifier = Modifier.weight(1f),
+        )
+        if (selected) {
+            Icon(Icons.Rounded.Check, contentDescription = null, tint = AlderColors.Tungsten, modifier = Modifier.size(18.dp))
+        }
+    }
+}
