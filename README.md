@@ -6,6 +6,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/mountaincastle47/Alder-Mobile/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/mountaincastle47/Alder-Mobile?label=release"></a>
   <img alt="Android 6.0+" src="https://img.shields.io/badge/Android-6.0%2B-3ddc84">
   <img alt="Kotlin" src="https://img.shields.io/badge/Kotlin-2.2-7F52FF">
   <img alt="Jetpack Compose" src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4">
@@ -34,10 +35,10 @@ Alder Mobile brings the clean architecture, smart stream resolution, and playbac
 
 ## Installation
 
-1. Build the APK from source (or download from Releases when published).
-2. Install via `adb`:
+1. Download `Alder-Mobile-v1.4.apk` from the **[latest release](https://github.com/mountaincastle47/Alder-Mobile/releases/latest)** on your Android phone.
+2. Tap the downloaded APK to install (allow installing from your browser/files app if prompted), or install via `adb`:
    ```sh
-   adb install -r app/build/outputs/apk/debug/app-debug.apk
+   adb install -r Alder-Mobile-v1.4.apk
    ```
 3. Open **Alder**, create a profile, and sign in with Stremio directly in your phone's browser or via QR code.
 
