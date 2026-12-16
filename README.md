@@ -11,6 +11,7 @@
   <img alt="Kotlin" src="https://img.shields.io/badge/Kotlin-2.2-7F52FF">
   <img alt="Jetpack Compose" src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4">
   <a href="LICENSE"><img alt="GPL-3.0 License" src="https://img.shields.io/badge/license-GPL--3.0-blue"></a>
+  <a href="https://buymeacoffee.com/fdjs3tizpw"><img alt="Buy Me a Coffee" src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-FFDD00?logo=buy-me-a-coffee&logoColor=black"></a>
 </p>
 
 Alder Mobile brings the clean architecture, smart stream resolution, and playback engine of [Alder](https://github.com/aradhyas8/Alder) to Android phones in a native Jetpack Compose Material 3 interface. Your Stremio account, add-ons, library, and watch progress stay in sync across your devices.
@@ -61,6 +62,12 @@ Outputs are written to `app/build/outputs/apk/debug/` and `app/build/outputs/apk
 ## Privacy
 
 Alder Mobile has no analytics, no ads, and no backend of its own. It communicates directly with Stremio's API, your installed add-ons, image/metadata hosts (MetaHub, TMDB, MDBList if configured), and [IntroDB](https://introdb.app) for intro timestamps. Profiles and PINs are stored locally on your device.
+
+## Support
+
+If you find Alder Mobile useful, you can support development here:
+
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/fdjs3tizpw)
 
 ## Credits & License
 
