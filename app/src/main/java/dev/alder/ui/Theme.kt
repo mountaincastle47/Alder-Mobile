@@ -76,10 +76,20 @@ fun alderSansFont(context: Context): FontFamily =
 @Composable
 fun AlderTheme(
     context: Context = androidx.compose.ui.platform.LocalContext.current,
+    oledMode: Boolean = Settings.oledMode(context),
     content: @Composable () -> Unit,
 ) {
     val serif = alderSerifFont(context)
     val sans = alderSansFont(context)
+    val scheme = if (oledMode) {
+        AlderColorScheme.copy(
+            background = Color(0xFF000000),
+            surface = Color(0xFF050505),
+            surfaceVariant = Color(0xFF0E0E0E),
+        )
+    } else {
+        AlderColorScheme
+    }
     val typography = Typography(
         displaySmall = TextStyle(fontFamily = serif, fontSize = 34.sp, lineHeight = 40.sp, color = AlderColors.TextPrimary),
         headlineMedium = TextStyle(fontFamily = serif, fontSize = 28.sp, lineHeight = 34.sp, color = AlderColors.TextPrimary),
@@ -95,7 +105,7 @@ fun AlderTheme(
         labelSmall = TextStyle(fontFamily = sans, fontWeight = FontWeight.SemiBold, fontSize = 10.sp, lineHeight = 14.sp, letterSpacing = 0.8.sp),
     )
     MaterialTheme(
-        colorScheme = AlderColorScheme,
+        colorScheme = scheme,
         typography = typography,
         content = content,
     )

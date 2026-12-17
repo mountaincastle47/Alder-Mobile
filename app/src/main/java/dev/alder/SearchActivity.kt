@@ -39,6 +39,8 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -147,6 +149,7 @@ fun SearchScreen(
     val searchPrefs = remember { context.getSharedPreferences("search", Context.MODE_PRIVATE) }
 
     var query by rememberSaveable { mutableStateOf("") }
+    var typeFilter by rememberSaveable { mutableStateOf("all") }
     var results by remember { mutableStateOf<List<Meta>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -316,30 +319,56 @@ fun SearchScreen(
                 }
             }
             else -> {
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 108.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                    contentPadding = PaddingValues(bottom = 24.dp),
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    items(results, key = { "${it.type}:${it.id}" }) { item ->
-                        PosterCard(
-                            title = item.name,
-                            posterUrl = item.poster,
-                            subtitle = item.year,
-                            onClick = {
-                                saveRecent(query)
-                                context.startActivity(
-                                    Intent(context, DetailsActivity::class.java)
-                                        .putExtra("id", item.id)
-                                        .putExtra("type", item.type)
-                                        .putExtra("name", item.name)
-                                        .putExtra("poster", item.poster)
-                                        .putExtra("background", item.background)
-                                )
-                            },
-                        )
+                val filteredResults = remember(results, typeFilter) {
+                    if (typeFilter == "all") results
+                    else results.filter { it.type == typeFilter }
+                }
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(bottom = 12.dp),
+                    ) {
+                        listOf(
+                            "all" to "${stringResource(R.string.filter_all)} (${results.size})",
+                            "movie" to "${stringResource(R.string.filter_movies)} (${results.count { it.type == "movie" }})",
+                            "series" to "${stringResource(R.string.filter_shows)} (${results.count { it.type == "series" }})",
+                        ).forEach { (key, label) ->
+                            FilterChip(
+                                selected = typeFilter == key,
+                                onClick = { typeFilter = key },
+                                label = { Text(label) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = AlderColors.Tungsten,
+                                    selectedLabelColor = AlderColors.Base,
+                                ),
+                            )
+                        }
+                    }
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = 108.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                        contentPadding = PaddingValues(bottom = 24.dp),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        items(filteredResults, key = { "${it.type}:${it.id}" }) { item ->
+                            PosterCard(
+                                title = item.name,
+                                posterUrl = item.poster,
+                                subtitle = item.year,
+                                onClick = {
+                                    saveRecent(query)
+                                    context.startActivity(
+                                        Intent(context, DetailsActivity::class.java)
+                                            .putExtra("id", item.id)
+                                            .putExtra("type", item.type)
+                                            .putExtra("name", item.name)
+                                            .putExtra("poster", item.poster)
+                                            .putExtra("background", item.background)
+                                    )
+                                },
+                            )
+                        }
                     }
                 }
             }

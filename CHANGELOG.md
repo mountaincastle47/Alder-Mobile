@@ -16,7 +16,16 @@ Write each entry the way you would advertise it to a viewer on the sofa:
 Put changes that are not released under `## Unreleased`. Before each release, read all of `## Unreleased` again and rewrite
 each entry that does not follow these rules. Then rename that heading to the version number.
 
-## Unreleased
+## 1.5
+
+### New
+
+- **Subtitle vertical position.** Move subtitles anywhere from Bottom to Top with live presets inside the player's **Audio & subtitles** sheet or **Settings → Subtitle Position**.
+- **Disable P2P / torrent streaming.** Play only direct HTTP and Debrid streams when you never want torrent peer connections. **Settings → Disable P2P / Torrent Streaming**.
+- **Auto-skip & quick +85s skip.** Automatically jump past registered IntroDB intros/recaps, or tap **+85s** in the player for unregistered openings.
+- **OLED Pure Black mode, Hero Banner toggle & Hide Ratings.** True `#000000` AMOLED background, optional Home hero toggle, and **Off** ratings mode.
+- **In-series episode search & Search type filters.** Search episodes across all seasons on Details, and filter Search results by **All**, **Films**, or **Series**.
+- **Live MDBList API key verification.** Checks your MDBList key before saving.
 
 ## 1.4
 

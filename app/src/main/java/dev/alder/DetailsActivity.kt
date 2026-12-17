@@ -34,9 +34,11 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -50,9 +52,12 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -276,8 +281,16 @@ private fun DetailsScreen(
     val seasons = remember(videos) {
         videos.map { it.season }.distinct().sortedWith(compareBy { if (it == 0) Int.MAX_VALUE else it })
     }
-    val seasonVideos = remember(videos, selectedSeason) {
-        videos.filter { it.season == selectedSeason }
+    var episodeQuery by rememberSaveable { mutableStateOf("") }
+    val seasonVideos = remember(videos, selectedSeason, episodeQuery) {
+        val q = episodeQuery.trim().lowercase()
+        if (q.isEmpty()) videos.filter { it.season == selectedSeason }
+        else videos.filter {
+            it.title.lowercase().contains(q) ||
+                "s${it.season}e${it.episode}".contains(q) ||
+                "e${it.episode}".contains(q) ||
+                it.episode.toString() == q
+        }
     }
     val blurThumbnails = remember { Settings.blurThumbnails(context) }
     val watchedIds = remember(libraryItem, videos) { Library.watched(libraryItem, videos) }
@@ -529,6 +542,27 @@ private fun DetailsScreen(
                             }
                         }
                         Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = episodeQuery,
+                            onValueChange = { episodeQuery = it },
+                            placeholder = { Text("Search episodes…") },
+                            singleLine = true,
+                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = AlderColors.TextSecondary) },
+                            trailingIcon = {
+                                if (episodeQuery.isNotEmpty()) {
+                                    IconButton(onClick = { episodeQuery = "" }) {
+                                        Icon(Icons.Rounded.Clear, contentDescription = null, tint = AlderColors.TextSecondary)
+                                    }
+                                }
+                            },
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = AlderColors.Tungsten,
+                                unfocusedBorderColor = AlderColors.Outline,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                        )
                     }
                 }
 

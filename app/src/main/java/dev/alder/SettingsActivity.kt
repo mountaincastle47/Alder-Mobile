@@ -89,7 +89,17 @@ object Settings {
         runCatching { org.json.JSONArray(prefs(c).getString(profileKey(c, "tabOrder"), "[]")).strings() }.getOrDefault(emptyList())
     fun setTabOrder(c: Context, ids: List<String>) = prefs(c).edit().putString(profileKey(c, "tabOrder"), org.json.JSONArray(ids).toString()).apply()
     fun featuredHome(c: Context) = prefs(c).getBoolean(profileKey(c, "featuredHome"), false)
-    /** "imdb", "letterboxd" or "both"; Letterboxd needs [mdblistKey] and covers films only. */
+    fun heroEnabled(c: Context) = prefs(c).getBoolean(profileKey(c, "heroEnabled"), true)
+    fun setHeroEnabled(c: Context, on: Boolean) = prefs(c).edit().putBoolean(profileKey(c, "heroEnabled"), on).apply()
+    fun oledMode(c: Context) = prefs(c).getBoolean("oledMode", false)
+    fun setOledMode(c: Context, on: Boolean) = prefs(c).edit().putBoolean("oledMode", on).apply()
+    fun disableP2P(c: Context) = prefs(c).getBoolean("disableP2P", false)
+    fun setDisableP2P(c: Context, on: Boolean) = prefs(c).edit().putBoolean("disableP2P", on).apply()
+    fun autoSkipIntro(c: Context) = prefs(c).getBoolean("autoSkipIntro", false)
+    fun setAutoSkipIntro(c: Context, on: Boolean) = prefs(c).edit().putBoolean("autoSkipIntro", on).apply()
+    fun subtitlePosition(c: Context) = prefs(c).getInt("subPos", 12).coerceIn(0, 80)
+    fun setSubtitlePosition(c: Context, pct: Int) = prefs(c).edit().putInt("subPos", pct.coerceIn(0, 80)).apply()
+    /** "imdb", "letterboxd", "both", or "off"; Letterboxd needs [mdblistKey] and covers films only. */
     fun ratings(c: Context) = prefs(c).getString("ratings", "imdb").orEmpty().ifEmpty { "imdb" }
     /** Series badge rule for [Library.newEpisodeCount]: "aired", "season" or "off". */
     fun episodeBadges(c: Context) = prefs(c).getString("episodeBadges", "aired").orEmpty().ifEmpty { "aired" }
@@ -97,7 +107,7 @@ object Settings {
     fun setMdblistKey(c: Context, key: String) = prefs(c).edit().putString("mdblistKey", key.trim()).apply()
     /** Letterboxd is asked for only when it can show: a film, a key, and a pick that includes it. */
     fun wantsLetterboxd(c: Context, type: String, id: String) =
-        type == "movie" && id.startsWith("tt") && ratings(c) != "imdb" && mdblistKey(c).isNotEmpty()
+        type == "movie" && id.startsWith("tt") && ratings(c) !in setOf("imdb", "off") && mdblistKey(c).isNotEmpty()
     /** A removed profile's taste goes with it, so a new profile in its place starts with none. */
     fun forget(c: Context, profileId: String) = forgetPrefs(prefs(c), profileId)
 
@@ -105,7 +115,7 @@ object Settings {
         listOf(
             "release", "dub", "audioLang", "audioFallback", "subLang", "subPref", "hidden", "blurThumbnails",
             "hiddenRows", "startTab", "showMovies", "showShows", "showLive", "showLibrary",
-            "tabOrder", "featuredHome", "recentSubLangs", "recentAudioLangs",
+            "tabOrder", "featuredHome", "heroEnabled", "recentSubLangs", "recentAudioLangs",
         ).forEach { remove("$it@$profileId") }
         prefs.all.keys.filter { (it.startsWith("title:") || it.startsWith("showTab:")) && it.endsWith("@$profileId") }.forEach(::remove)
     }.apply()

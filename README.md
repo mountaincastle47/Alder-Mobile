@@ -25,13 +25,13 @@ Alder Mobile brings the clean architecture, smart stream resolution, and playbac
 
 ## Features
 
-- **Touch-First Material 3 UI**: Bottom navigation (`Home`, `Library`, `Search`, `Settings`), horizontal catalog carousels, adaptive poster grids, and modal bottom sheets for stream and track selection.
-- **Smart Stream Resolution & Fallback**: Automatically ranks sources by device capabilities (HEVC, AV1, Dolby Vision, HDR10), release preferences, and audio language, with automatic fallback if a stream fails.
+- **Touch-First Material 3 UI**: Bottom navigation (`Home`, `Library`, `Search`, `Settings`), horizontal catalog carousels, adaptive poster grids, optional **OLED Pure Black** theme, toggleable **Featured Hero Banner**, **All / Films / Series** search filters, in-series episode search, and modal bottom sheets for stream and track selection.
+- **Smart Stream Resolution & Fallback**: Automatically ranks sources by device capabilities (HEVC, AV1, Dolby Vision, HDR10), release preferences, and audio language, with optional **Disable P2P / Torrent Streaming** and automatic fallback if a stream fails.
 - **Built-in Media3 Player**:
   - **Touch Gestures**: Tap to toggle HUD, double-tap left/right to seek ±10s, vertical swipe on left/right for brightness/volume, screen lock toggle, and aspect ratio cycling (`Fit`, `Zoom`, `Stretch`).
   - **Picture-in-Picture (PiP)**: Full PiP support on Android 8.0+ via the top bar button or leaving the app during playback.
-  - **Audio & Subtitles**: Embedded and Stremio add-on subtitles, playback speed control, Dialogue Boost (`DialogueAudioProcessor`), and Jellyfin FFmpeg software audio decoding (DTS / TrueHD).
-  - **Skip Intro / Recap / Credits**: Automatic timeline markers via [IntroDB](https://introdb.app).
+  - **Audio & Subtitles**: Embedded and Stremio add-on subtitles, live **Subtitle Position** (`Bottom`, `Default`, `Raised`, `Middle`, `Top`), playback speed control, Dialogue Boost (`DialogueAudioProcessor`), and Jellyfin FFmpeg software audio decoding (DTS / TrueHD).
+  - **Skip Intro / Recap / Credits**: Automatic timeline markers via [IntroDB](https://introdb.app), optional **Auto-Skip**, and a **+85s** quick-skip button for unregistered openings.
   - **P2P & External Players**: Integrated [Nuvio Engine](https://github.com/NuvioMedia/nuvio-engine) torrent streaming (Android 7.0+) and optional handoff to external video players (VLC, MX Player, Just Player, mpv) with resume sync.
 - **Multi-Profile & PIN Lock**: Up to 5 local profiles, each backed by its own Stremio account, with optional 4-digit PIN protection and household stream add-on sharing.
 - **English & Korean (`한국어`)**: Full English and Korean localization with instant in-app language switching (`System Default`, `English`, `한국어`) powered by `AppCompatDelegate.setApplicationLocales`.

@@ -28,7 +28,8 @@ object StreamsResolver {
         val file = prefs.getString("file:$videoId", null)
         val binge = metaId?.let { prefs.getString("binge:$it", null) }
         val tv = Device.of(context)
-        return rank(streams, tv, Settings.displayHeight(context), file, binge, maxHeight > 0, preference(context))
+        val filtered = if (Settings.disableP2P(context)) streams.filter { it.torrent == null } else streams
+        return rank(filtered, tv, Settings.displayHeight(context), file, binge, maxHeight > 0, preference(context))
     }
 
     internal fun rank(
@@ -85,6 +86,7 @@ object StreamsResolver {
     }
 
     fun wanted(context: Context, s: Stream, maxHeight: Int = 0): Boolean {
+        if (Settings.disableP2P(context) && s.torrent != null) return false
         val limitHeight = maxHeight.takeIf { it > 0 } ?: Settings.maxHeight(context)
         val maxBytes = Settings.maxSizeGb(context) * 1_073_741_824L
         return (limitHeight == 0 || s.height == 0 || s.height <= limitHeight) &&

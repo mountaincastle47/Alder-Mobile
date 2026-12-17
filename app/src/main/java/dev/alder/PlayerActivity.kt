@@ -78,6 +78,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -611,6 +612,8 @@ class PlayerActivity : AppCompatActivity() {
         var scrubPosition by remember { mutableLongStateOf(0L) }
         var playbackSpeed by remember { mutableFloatStateOf(1f) }
         var clearDialogue by remember { mutableStateOf(Settings.clearDialogue(context)) }
+        var subPositionPct by remember { mutableIntStateOf(Settings.subtitlePosition(context)) }
+        val autoSkippedMarkers = remember(videoId) { mutableStateListOf<Long>() }
 
         val sourcePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
             if (res.resultCode == Activity.RESULT_OK) {
@@ -663,6 +666,20 @@ class PlayerActivity : AppCompatActivity() {
             timelineMarkersState.firstOrNull { m ->
                 val end = m.endMs ?: return@firstOrNull false
                 m.type != MarkerType.CHAPTER && positionState in m.timeMs..end
+            }
+        }
+
+        LaunchedEffect(activeMarker?.timeMs, isPlayingState) {
+            val m = activeMarker ?: return@LaunchedEffect
+            val end = m.endMs ?: return@LaunchedEffect
+            if (Settings.autoSkipIntro(context) &&
+                (m.type == MarkerType.INTRO || m.type == MarkerType.RECAP) &&
+                m.timeMs !in autoSkippedMarkers
+            ) {
+                autoSkippedMarkers.add(m.timeMs)
+                player.seekTo(end)
+                positionState = end
+                seekFeedback = "Skipped ${m.title}"
             }
         }
 
@@ -736,11 +753,13 @@ class PlayerActivity : AppCompatActivity() {
                                 )
                             )
                             setFractionalTextSize(0.0533f * (Settings.subtitleSize(ctx) / 100f))
+                            setBottomPaddingFraction(subPositionPct / 100f)
                         }
                     }
                 },
                 update = { view ->
                     view.resizeMode = resizeModeFor(pictureFitState)
+                    view.subtitleView?.setBottomPaddingFraction(subPositionPct / 100f)
                 },
                 modifier = Modifier.fillMaxSize(),
             )
@@ -1061,6 +1080,18 @@ class PlayerActivity : AppCompatActivity() {
                                     Spacer(Modifier.width(6.dp))
                                     Text(stringResource(R.string.details_sources), color = AlderColors.TextPrimary)
                                 }
+                                if (type == "series" && activeMarker == null) {
+                                    TextButton(
+                                        onClick = {
+                                            val target = (player.currentPosition + 85_000L).coerceAtMost(durationState.coerceAtLeast(0L))
+                                            player.seekTo(target)
+                                            positionState = target
+                                            seekFeedback = "+85s"
+                                        },
+                                    ) {
+                                        Text("+85s", color = AlderColors.Tungsten)
+                                    }
+                                }
                             }
                         }
                     }
@@ -1075,6 +1106,11 @@ class PlayerActivity : AppCompatActivity() {
                 selectedAddonSubtitle = selectedAddonSubtitleState,
                 playbackSpeed = playbackSpeed,
                 clearDialogue = clearDialogue,
+                subPositionPct = subPositionPct,
+                onSelectSubPosition = { pct ->
+                    subPositionPct = pct
+                    Settings.setSubtitlePosition(context, pct)
+                },
                 onSelectAudio = { group ->
                     trackSelector.parameters = trackSelector.buildUponParameters()
                         .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, 0))
@@ -1132,6 +1168,8 @@ private fun TracksAndSpeedSheet(
     selectedAddonSubtitle: Subtitle?,
     playbackSpeed: Float,
     clearDialogue: Boolean,
+    subPositionPct: Int,
+    onSelectSubPosition: (Int) -> Unit,
     onSelectAudio: (Tracks.Group) -> Unit,
     onSelectText: (Tracks.Group?) -> Unit,
     onSelectAddonSubtitle: (Subtitle) -> Unit,
@@ -1225,6 +1263,32 @@ private fun TracksAndSpeedSheet(
                         selected = selectedAddonSubtitle?.url == sub.url,
                         onClick = { onSelectAddonSubtitle(sub) },
                     )
+                }
+                item {
+                    Spacer(Modifier.height(8.dp))
+                    Text("Subtitle Position", style = MaterialTheme.typography.labelLarge, color = AlderColors.TextSecondary)
+                    Spacer(Modifier.height(6.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(
+                            listOf(
+                                4 to "Bottom",
+                                12 to "Default",
+                                22 to "Raised",
+                                45 to "Middle",
+                                78 to "Top",
+                            )
+                        ) { (pct, label) ->
+                            FilterChip(
+                                selected = subPositionPct == pct,
+                                onClick = { onSelectSubPosition(pct) },
+                                label = { Text(label) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = AlderColors.Tungsten,
+                                    selectedLabelColor = AlderColors.Base,
+                                ),
+                            )
+                        }
+                    }
                 }
             }
         }

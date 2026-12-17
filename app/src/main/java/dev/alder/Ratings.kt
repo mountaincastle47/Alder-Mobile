@@ -17,8 +17,9 @@ internal fun parseLetterboxd(json: JSONObject): String? {
     return String.format(Locale.US, "%.1f", stars)
 }
 
-/** The ratings to show, in order, for Settings → Ratings ("imdb", "letterboxd", "both"); IMDb stands in for a missing Letterboxd. */
+/** The ratings to show, in order, for Settings → Ratings ("imdb", "letterboxd", "both", "off"); IMDb stands in for a missing Letterboxd. */
 internal fun shownRatings(pick: String, imdb: String?, letterboxd: String?): List<Pair<String, String>> {
+    if (pick == "off") return emptyList()
     val i = imdb?.takeIf { it.isNotBlank() }?.let { "IMDb" to it }
     val l = letterboxd?.let { LETTERBOXD to it }
     return when (pick) {

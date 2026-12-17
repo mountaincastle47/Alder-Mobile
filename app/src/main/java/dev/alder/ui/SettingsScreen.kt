@@ -94,11 +94,16 @@ fun SettingsScreen(
     val subPref = remember(refreshTick) { Settings.subPref(context) }
     val subLang = remember(refreshTick) { Settings.subtitleLanguage(context) }
     val subSize = remember(refreshTick) { Settings.subtitleSize(context) }
+    val subPos = remember(refreshTick) { Settings.subtitlePosition(context) }
     val subColor = remember(refreshTick) { Settings.subtitleColorName(context) }
     val alwaysList = remember(refreshTick) { Settings.alwaysList(context) }
+    val disableP2P = remember(refreshTick) { Settings.disableP2P(context) }
+    val autoSkipIntro = remember(refreshTick) { Settings.autoSkipIntro(context) }
     val decodeAudio = remember(refreshTick) { Settings.decodeAudio(context) }
     val clearDialogue = remember(refreshTick) { Settings.clearDialogue(context) }
     val blurThumbnails = remember(refreshTick) { Settings.blurThumbnails(context) }
+    val heroEnabled = remember(refreshTick) { Settings.heroEnabled(context) }
+    val oledMode = remember(refreshTick) { Settings.oledMode(context) }
     val ratingsPref = remember(refreshTick) { Settings.ratings(context) }
     val extPlayer = remember(refreshTick) { Settings.externalPlayer(context) }
     var shareStreams by remember(refreshTick) {
@@ -443,6 +448,26 @@ fun SettingsScreen(
                 )
                 HorizontalDivider(color = AlderColors.Outline)
                 SettingSwitchRow(
+                    title = "Disable P2P / Torrent Streaming",
+                    subtitle = "Only show and play direct HTTP / Debrid streams",
+                    checked = disableP2P,
+                    onCheckedChange = {
+                        Settings.setDisableP2P(context, it)
+                        refreshTick++
+                    },
+                )
+                HorizontalDivider(color = AlderColors.Outline)
+                SettingSwitchRow(
+                    title = "Auto-Skip Intros & Recaps",
+                    subtitle = "Automatically jump past registered IntroDB intros and recaps",
+                    checked = autoSkipIntro,
+                    onCheckedChange = {
+                        Settings.setAutoSkipIntro(context, it)
+                        refreshTick++
+                    },
+                )
+                HorizontalDivider(color = AlderColors.Outline)
+                SettingSwitchRow(
                     title = stringResource(R.string.settings_software_audio),
                     subtitle = stringResource(R.string.settings_software_audio_desc),
                     checked = decodeAudio,
@@ -528,6 +553,33 @@ fun SettingsScreen(
                         }
                     },
                 )
+                HorizontalDivider(color = AlderColors.Outline)
+                SettingValueRow(
+                    title = "Subtitle Position",
+                    value = when {
+                        subPos <= 6 -> "Bottom ($subPos%)"
+                        subPos <= 16 -> "Default ($subPos%)"
+                        subPos <= 30 -> "Raised ($subPos%)"
+                        subPos <= 60 -> "Middle ($subPos%)"
+                        else -> "Top ($subPos%)"
+                    },
+                    onClick = {
+                        activeDialog = SettingChoiceSpec(
+                            title = "Subtitle Position",
+                            options = listOf(
+                                4 to "Bottom (4%)",
+                                12 to "Default (12%)",
+                                22 to "Raised (22%)",
+                                45 to "Middle (45%)",
+                                78 to "Top (78%)",
+                            ),
+                            current = subPos,
+                        ) { v ->
+                            Settings.setSubtitlePosition(context, v as Int)
+                            refreshTick++
+                        }
+                    },
+                )
             }
         }
 
@@ -545,17 +597,43 @@ fun SettingsScreen(
                     },
                 )
                 HorizontalDivider(color = AlderColors.Outline)
+                SettingSwitchRow(
+                    title = "Featured Hero Banner",
+                    subtitle = "Show large featured title banner at the top of Home",
+                    checked = heroEnabled,
+                    onCheckedChange = {
+                        Settings.setHeroEnabled(context, it)
+                        refreshTick++
+                    },
+                )
+                HorizontalDivider(color = AlderColors.Outline)
+                SettingSwitchRow(
+                    title = "OLED Pure Black Mode",
+                    subtitle = "Use true #000000 background for AMOLED displays",
+                    checked = oledMode,
+                    onCheckedChange = {
+                        Settings.setOledMode(context, it)
+                        refreshTick++
+                    },
+                )
+                HorizontalDivider(color = AlderColors.Outline)
                 SettingValueRow(
                     title = strRatings,
                     value = when (ratingsPref) {
                         "letterboxd" -> "Letterboxd"
                         "both" -> strRatingsBoth
+                        "off" -> "Off"
                         else -> "IMDb"
                     },
                     onClick = {
                         activeDialog = SettingChoiceSpec(
                             title = strRatings,
-                            options = listOf("imdb" to "IMDb", "letterboxd" to "Letterboxd", "both" to strRatingsBoth),
+                            options = listOf(
+                                "imdb" to "IMDb",
+                                "letterboxd" to "Letterboxd",
+                                "both" to strRatingsBoth,
+                                "off" to "Off (Hide ratings)",
+                            ),
                             current = ratingsPref,
                         ) { v ->
                             prefs.edit().putString("ratings", v as String).apply()
@@ -671,30 +749,76 @@ fun SettingsScreen(
 
     if (showMdblistDialog) {
         var keyText by remember { mutableStateOf(Settings.mdblistKey(context)) }
+        var verifying by remember { mutableStateOf(false) }
+        var verifyError by remember { mutableStateOf<String?>(null) }
         AlertDialog(
-            onDismissRequest = { showMdblistDialog = false },
+            onDismissRequest = { if (!verifying) showMdblistDialog = false },
             containerColor = AlderColors.Surface,
             title = { Text(stringResource(R.string.settings_mdblist_key)) },
             text = {
-                OutlinedTextField(
-                    value = keyText,
-                    onValueChange = { keyText = it },
-                    label = { Text(stringResource(R.string.settings_api_key)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = keyText,
+                        onValueChange = {
+                            keyText = it
+                            verifyError = null
+                        },
+                        label = { Text(stringResource(R.string.settings_api_key)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (verifyError != null) {
+                        Text(
+                            text = verifyError ?: "",
+                            color = AlderColors.Error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
             },
             confirmButton = {
                 TextButton(
+                    enabled = !verifying,
                     onClick = {
-                        Settings.setMdblistKey(context, keyText)
-                        showMdblistDialog = false
-                        refreshTick++
+                        val trimmed = keyText.trim()
+                        if (trimmed.isEmpty()) {
+                            Settings.setMdblistKey(context, "")
+                            showMdblistDialog = false
+                            refreshTick++
+                            return@TextButton
+                        }
+                        verifying = true
+                        verifyError = null
+                        scope.launch {
+                            val ok = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    val raw = dev.alder.Http.get(
+                                        "https://api.mdblist.com/imdb/movie/tt0111161?apikey=${android.net.Uri.encode(trimmed)}",
+                                        timeoutMs = 6_000,
+                                    )
+                                    val obj = org.json.JSONObject(raw)
+                                    !obj.has("error")
+                                }.getOrDefault(false)
+                            }
+                            verifying = false
+                            if (ok) {
+                                Settings.setMdblistKey(context, trimmed)
+                                showMdblistDialog = false
+                                refreshTick++
+                            } else {
+                                verifyError = "Invalid MDBList API key"
+                            }
+                        }
                     },
-                ) { Text(stringResource(R.string.action_save), color = AlderColors.Tungsten) }
+                ) {
+                    Text(
+                        text = if (verifying) "Verifying…" else stringResource(R.string.action_save),
+                        color = AlderColors.Tungsten,
+                    )
+                }
             },
             dismissButton = {
-                TextButton(onClick = { showMdblistDialog = false }) {
+                TextButton(enabled = !verifying, onClick = { showMdblistDialog = false }) {
                     Text(stringResource(R.string.action_cancel))
                 }
             },

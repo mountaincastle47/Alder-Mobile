@@ -49,6 +49,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import dev.alder.Settings
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -184,7 +185,10 @@ fun HomeScreen(
         if (selectedType == "all") catalogRows
         else catalogRows.filter { it.type == selectedType }
     }
-    val heroItem = remember(filteredRows) { filteredRows.firstOrNull()?.items?.firstOrNull() }
+    val heroEnabled = remember { Settings.heroEnabled(context) }
+    val heroItem = remember(filteredRows, heroEnabled) {
+        if (heroEnabled) filteredRows.firstOrNull()?.items?.firstOrNull() else null
+    }
 
     fun openDetails(id: String, type: String, name: String, poster: String?, background: String?) {
         context.startActivity(
