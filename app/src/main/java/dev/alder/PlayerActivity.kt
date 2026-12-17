@@ -45,9 +45,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Brightness6
+import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Lock
@@ -684,6 +686,9 @@ class PlayerActivity : AppCompatActivity() {
         var seekFeedback by remember { mutableStateOf<String?>(null) }
         var gestureHud by remember { mutableStateOf<Pair<Boolean, Float>?>(null) } // true=brightness, false=volume
         var boxWidth by remember { mutableIntStateOf(1) }
+        var boxHeight by remember { mutableIntStateOf(1) }
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val edgeDeadZone = remember(density) { with(density) { 44.dp.toPx() } }
         var isScrubbing by remember { mutableStateOf(false) }
         var scrubPosition by remember { mutableLongStateOf(0L) }
         var playbackSpeed by remember { mutableFloatStateOf(1f) }
@@ -763,7 +768,10 @@ class PlayerActivity : AppCompatActivity() {
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black)
-                .onSizeChanged { boxWidth = it.width.coerceAtLeast(1) }
+                .onSizeChanged {
+                    boxWidth = it.width.coerceAtLeast(1)
+                    boxHeight = it.height.coerceAtLeast(1)
+                }
                 .pointerInput(locked, inPipModeState) {
                     if (inPipModeState) return@pointerInput
                     detectTapGestures(
@@ -781,26 +789,52 @@ class PlayerActivity : AppCompatActivity() {
                 }
                 .pointerInput(locked, inPipModeState) {
                     if (locked || inPipModeState) return@pointerInput
-                    var dragStartX = 0f
+                    var dragActive = false
+                    var dragIsLeft = true
+                    var dragLevel = 0f
+                    var lastAppliedVol = -1
                     detectVerticalDragGestures(
-                        onDragStart = { offset -> dragStartX = offset.x },
-                        onVerticalDrag = { change, dragAmount ->
-                            change.consume()
-                            val deltaFraction = -dragAmount / 600f
-                            val isLeft = dragStartX < boxWidth / 2f
-                            if (isLeft) {
-                                val lp = window.attributes
-                                val current = if (lp.screenBrightness < 0f) 0.5f else lp.screenBrightness
-                                val next = (current + deltaFraction).coerceIn(0.05f, 1f)
-                                lp.screenBrightness = next
-                                window.attributes = lp
-                                gestureHud = true to next
+                        onDragStart = { offset ->
+                            if (offset.y < edgeDeadZone || offset.y > boxHeight - edgeDeadZone) {
+                                dragActive = false
+                                return@detectVerticalDragGestures
+                            }
+                            dragActive = true
+                            dragIsLeft = offset.x < boxWidth / 2f
+                            if (dragIsLeft) {
+                                val current = window.attributes.screenBrightness
+                                dragLevel = if (current < 0f) -0.06f else current.coerceIn(0f, 1f)
                             } else {
-                                val currentVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-                                val nextFraction = ((currentVol.toFloat() / maxVolume) + deltaFraction).coerceIn(0f, 1f)
-                                val nextVol = (nextFraction * maxVolume).toInt().coerceIn(0, maxVolume)
-                                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, nextVol, 0)
-                                gestureHud = false to nextFraction
+                                lastAppliedVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                                dragLevel = lastAppliedVol.toFloat() / maxVolume
+                            }
+                        },
+                        onVerticalDrag = { change, dragAmount ->
+                            if (!dragActive) return@detectVerticalDragGestures
+                            change.consume()
+                            val spanPx = (boxHeight * 0.65f).coerceAtLeast(240f)
+                            val delta = -dragAmount / spanPx
+                            if (dragIsLeft) {
+                                dragLevel = (dragLevel + delta).coerceIn(-0.12f, 1f)
+                                val lp = window.attributes
+                                if (dragLevel <= -0.05f) {
+                                    lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                                    window.attributes = lp
+                                    gestureHud = true to -1f
+                                } else {
+                                    val clamped = dragLevel.coerceIn(0.01f, 1f)
+                                    lp.screenBrightness = clamped
+                                    window.attributes = lp
+                                    gestureHud = true to clamped
+                                }
+                            } else {
+                                dragLevel = (dragLevel + delta).coerceIn(0f, 1f)
+                                val targetVol = kotlin.math.round(dragLevel * maxVolume).toInt().coerceIn(0, maxVolume)
+                                if (targetVol != lastAppliedVol) {
+                                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+                                    lastAppliedVol = targetVol
+                                }
+                                gestureHud = false to dragLevel
                             }
                         },
                     )
@@ -895,22 +929,42 @@ class PlayerActivity : AppCompatActivity() {
 
             // Brightness / Volume gesture HUD
             gestureHud?.let { (isBrightness, level) ->
+                val isAuto = isBrightness && level < 0f
                 Surface(
-                    color = AlderColors.Base.copy(alpha = 0.78f),
-                    shape = RoundedCornerShape(12.dp),
+                    color = AlderColors.Base.copy(alpha = 0.82f),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.align(Alignment.Center),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
                     ) {
-                        Icon(
-                            imageVector = if (isBrightness) Icons.Rounded.Brightness6 else Icons.AutoMirrored.Rounded.VolumeUp,
-                            contentDescription = null,
-                            tint = AlderColors.Tungsten,
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Text("${(level * 100).toInt()}%", style = MaterialTheme.typography.titleMedium)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = when {
+                                    isAuto -> Icons.Rounded.BrightnessAuto
+                                    isBrightness -> Icons.Rounded.Brightness6
+                                    level <= 0.005f -> Icons.AutoMirrored.Rounded.VolumeOff
+                                    else -> Icons.AutoMirrored.Rounded.VolumeUp
+                                },
+                                contentDescription = null,
+                                tint = AlderColors.Tungsten,
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = if (isAuto) "Auto" else "${kotlin.math.round(level * 100).toInt()}%",
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                        }
+                        if (!isAuto) {
+                            Spacer(Modifier.height(8.dp))
+                            androidx.compose.material3.LinearProgressIndicator(
+                                progress = { level.coerceIn(0f, 1f) },
+                                modifier = Modifier.width(110.dp).height(4.dp).clip(CircleShape),
+                                color = AlderColors.Tungsten,
+                                trackColor = AlderColors.SurfaceHighlight,
+                            )
+                        }
                     }
                 }
             }
