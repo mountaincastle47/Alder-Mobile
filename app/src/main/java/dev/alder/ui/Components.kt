@@ -106,7 +106,6 @@ fun PosterCard(
 ) {
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
     ) {
         Box(
@@ -212,7 +211,6 @@ fun ContinueWatchingCard(
     Column(
         modifier = modifier
             .width(220.dp)
-            .clip(RoundedCornerShape(12.dp))
             .combinedClickable(onClick = onClick, onLongClick = onMoreClick),
     ) {
         Box(

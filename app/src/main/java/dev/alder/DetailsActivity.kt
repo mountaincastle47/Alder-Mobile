@@ -667,7 +667,6 @@ private fun DetailsScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier
                                     .width(84.dp)
-                                    .clip(RoundedCornerShape(10.dp))
                                     .clickable {
                                         selectedCast = member
                                         filmography = emptyList()
