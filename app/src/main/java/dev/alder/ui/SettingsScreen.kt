@@ -451,10 +451,10 @@ fun SettingsScreen(
                 SettingValueRow(
                     title = "Stream Picking Order",
                     value = when (streamSortOrder) {
-                        "size_quality" -> "Cached → Largest Size → Quality"
-                        "quality_smallest" -> "Cached → Highest Quality → Smallest Size"
-                        "addon_order" -> "Cached → Add-on Order"
-                        else -> "Cached → Highest Quality → Largest Size"
+                        "size_quality" -> "Largest → Quality"
+                        "quality_smallest" -> "Quality → Smallest"
+                        "addon_order" -> "Add-on order"
+                        else -> "Quality → Largest"
                     },
                     onClick = {
                         activeDialog = SettingChoiceSpec(
@@ -917,6 +917,26 @@ private fun SettingsActionCard(
 
 @Composable
 private fun SettingValueRow(title: String, value: String, onClick: () -> Unit) {
+    if (value.length > 22) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+            )
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodyMedium,
+                color = AlderColors.Tungsten,
+            )
+        }
+        return
+    }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
