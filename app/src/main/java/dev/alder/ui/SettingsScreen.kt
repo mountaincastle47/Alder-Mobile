@@ -102,6 +102,9 @@ fun SettingsScreen(
     val autoSkipIntro = remember(refreshTick) { Settings.autoSkipIntro(context) }
     val autoSkipBinge = remember(refreshTick) { Settings.autoSkipBinge(context) }
     val autoSkipMode = remember(refreshTick) { Settings.autoSkipMode(context) }
+    val autoSkipOutro = remember(refreshTick) { Settings.autoSkipOutro(context) }
+    val autoSkipOutroBinge = remember(refreshTick) { Settings.autoSkipOutroBinge(context) }
+    val autoSkipOutroMode = remember(refreshTick) { Settings.autoSkipOutroMode(context) }
     val decodeAudio = remember(refreshTick) { Settings.decodeAudio(context) }
     val clearDialogue = remember(refreshTick) { Settings.clearDialogue(context) }
     val blurThumbnails = remember(refreshTick) { Settings.blurThumbnails(context) }
@@ -518,6 +521,44 @@ fun SettingsScreen(
                             current = autoSkipMode,
                         ) { v ->
                             Settings.setAutoSkipMode(context, v as String)
+                            refreshTick++
+                        }
+                    },
+                )
+                HorizontalDivider(color = AlderColors.Outline)
+                SettingSwitchRow(
+                    title = "Auto-Skip Outros While Binge-Watching",
+                    subtitle = "Netflix-style: jump to the next episode when credits start during a binge",
+                    checked = autoSkipOutroBinge,
+                    onCheckedChange = {
+                        Settings.setAutoSkipOutroBinge(context, it)
+                        refreshTick++
+                    },
+                )
+                HorizontalDivider(color = AlderColors.Outline)
+                SettingSwitchRow(
+                    title = "Always Auto-Skip Outros",
+                    subtitle = "Automatically advance on credits even on the first episode",
+                    checked = autoSkipOutro,
+                    onCheckedChange = {
+                        Settings.setAutoSkipOutro(context, it)
+                        refreshTick++
+                    },
+                )
+                HorizontalDivider(color = AlderColors.Outline)
+                SettingValueRow(
+                    title = "Auto-Skip Outro Source",
+                    value = if (autoSkipOutroMode == "verified_and_auto") "Verified + Auto" else "Verified only",
+                    onClick = {
+                        activeDialog = SettingChoiceSpec(
+                            title = "Auto-Skip Outro Source",
+                            options = listOf(
+                                "verified_only" to "Verified Outros Only (IntroDB)",
+                                "verified_and_auto" to "Verified + Automatic Detection",
+                            ),
+                            current = autoSkipOutroMode,
+                        ) { v ->
+                            Settings.setAutoSkipOutroMode(context, v as String)
                             refreshTick++
                         }
                     },

@@ -100,4 +100,17 @@ class ParityFeaturesTest {
         assertEquals("auto", Settings.shouldAutoSkipIntro(alwaysSkip = false, bingeSkip = true, isBinge = true, mode = "verified_and_auto", hasVerifiedIntro = false))
         assertEquals("verified", Settings.shouldAutoSkipIntro(alwaysSkip = true, bingeSkip = false, isBinge = false, mode = "verified_and_auto", hasVerifiedIntro = true))
     }
+
+    @Test
+    fun bingeAndAlwaysOutroAutoSkipPolicySupportsVerifiedOnlyAndAutomaticMode() {
+        assertEquals("none", Settings.shouldAutoSkipOutro(alwaysSkip = false, bingeSkip = true, isBinge = false, mode = "verified_only", hasVerifiedOutro = true, hasNextEpisode = true))
+        assertEquals("verified", Settings.shouldAutoSkipOutro(alwaysSkip = false, bingeSkip = true, isBinge = true, mode = "verified_only", hasVerifiedOutro = true, hasNextEpisode = true))
+        assertEquals("verified", Settings.shouldAutoSkipOutro(alwaysSkip = true, bingeSkip = false, isBinge = false, mode = "verified_only", hasVerifiedOutro = true, hasNextEpisode = true))
+        assertEquals("none", Settings.shouldAutoSkipOutro(alwaysSkip = false, bingeSkip = true, isBinge = true, mode = "verified_only", hasVerifiedOutro = false, hasNextEpisode = true))
+        assertEquals("auto", Settings.shouldAutoSkipOutro(alwaysSkip = false, bingeSkip = true, isBinge = true, mode = "verified_and_auto", hasVerifiedOutro = false, hasNextEpisode = true))
+        assertEquals("none", Settings.shouldAutoSkipOutro(alwaysSkip = true, bingeSkip = true, isBinge = true, mode = "verified_and_auto", hasVerifiedOutro = true, hasNextEpisode = false))
+        assertEquals(52_800L, Settings.autoOutroWindowMs(1_320_000L))
+        assertEquals(30_000L, Settings.autoOutroWindowMs(300_000L))
+        assertEquals(90_000L, Settings.autoOutroWindowMs(3_600_000L))
+    }
 }

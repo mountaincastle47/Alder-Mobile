@@ -701,6 +701,7 @@ class PlayerActivity : AppCompatActivity() {
         var subPositionPct by remember { mutableIntStateOf(Settings.subtitlePosition(context)) }
         val autoSkippedMarkers = remember(videoId) { mutableStateListOf<Long>() }
         var autoFallbackDone by remember(videoId) { mutableStateOf(false) }
+        var outroAutoSkipped by remember(videoId) { mutableStateOf(false) }
 
         val sourcePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
             if (res.resultCode == Activity.RESULT_OK) {
@@ -790,6 +791,28 @@ class PlayerActivity : AppCompatActivity() {
                     player.seekTo(target)
                     positionState = target
                     seekFeedback = "Auto-skipped intro"
+                }
+            }
+        }
+
+        LaunchedEffect(introDbResolved, positionState, durationState, timelineMarkersState, isPlayingState) {
+            if (type == "series" && !isTrailer && !outroAutoSkipped && durationState > 180_000L) {
+                val nextEp = nextEpisode() ?: return@LaunchedEffect
+                val credits = timelineMarkersState.firstOrNull { it.type == MarkerType.CREDITS && it.timeMs > 60_000L }
+                val decision = Settings.shouldAutoSkipOutro(
+                    alwaysSkip = Settings.autoSkipOutro(context),
+                    bingeSkip = Settings.autoSkipOutroBinge(context),
+                    isBinge = isBingeEpisode,
+                    mode = Settings.autoSkipOutroMode(context),
+                    hasVerifiedOutro = credits != null,
+                    hasNextEpisode = true,
+                )
+                if ((decision == "verified" && credits != null && positionState >= credits.timeMs) ||
+                    (decision == "auto" && introDbResolved && durationState - positionState <= Settings.autoOutroWindowMs(durationState))
+                ) {
+                    outroAutoSkipped = true
+                    saveProgress(ended = true)
+                    playEpisode(nextEp, binge = true)
                 }
             }
         }

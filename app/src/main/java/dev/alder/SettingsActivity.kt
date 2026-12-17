@@ -119,6 +119,31 @@ object Settings {
         if (hasVerifiedIntro) return "verified"
         return if (mode == "verified_and_auto") "auto" else "none"
     }
+
+    fun autoSkipOutro(c: Context) = prefs(c).getBoolean("autoSkipOutro", false)
+    fun setAutoSkipOutro(c: Context, on: Boolean) = prefs(c).edit().putBoolean("autoSkipOutro", on).apply()
+    fun autoSkipOutroBinge(c: Context) = prefs(c).getBoolean("autoSkipOutroBinge", true)
+    fun setAutoSkipOutroBinge(c: Context, on: Boolean) = prefs(c).edit().putBoolean("autoSkipOutroBinge", on).apply()
+    fun autoSkipOutroMode(c: Context) = prefs(c).getString("autoSkipOutroMode", "verified_only") ?: "verified_only"
+    fun setAutoSkipOutroMode(c: Context, value: String) = prefs(c).edit().putString("autoSkipOutroMode", value).apply()
+
+    fun autoOutroWindowMs(durationMs: Long): Long =
+        (durationMs * 0.04).toLong().coerceIn(30_000L, 90_000L)
+
+    fun shouldAutoSkipOutro(
+        alwaysSkip: Boolean,
+        bingeSkip: Boolean,
+        isBinge: Boolean,
+        mode: String,
+        hasVerifiedOutro: Boolean,
+        hasNextEpisode: Boolean,
+    ): String {
+        if (!hasNextEpisode) return "none"
+        val active = alwaysSkip || (bingeSkip && isBinge)
+        if (!active) return "none"
+        if (hasVerifiedOutro) return "verified"
+        return if (mode == "verified_and_auto") "auto" else "none"
+    }
     fun subtitlePosition(c: Context) = prefs(c).getInt("subPos", 12).coerceIn(0, 80)
     fun setSubtitlePosition(c: Context, pct: Int) = prefs(c).edit().putInt("subPos", pct.coerceIn(0, 80)).apply()
     /** "imdb", "letterboxd", "both", or "off"; Letterboxd needs [mdblistKey] and covers films only. */
