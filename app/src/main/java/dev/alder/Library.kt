@@ -103,7 +103,8 @@ object Library {
         return if (savedVideoId(item) == videoId && offset > 1 && !pastCredits(offset, s.optLong("duration"))) offset else 0
     }
 
-    private fun pastCredits(offset: Long, duration: Long) = duration > 0 && offset >= duration * CREDITS
+    private fun pastCredits(offset: Long, duration: Long) =
+        duration > 0 && (offset >= duration * CREDITS || (duration > 60_000L && duration - offset <= 15_000L))
 
     private class WatchedBits(val anchor: String, val anchorLength: Int, val bits: ByteArray)
 
@@ -263,9 +264,11 @@ object Library {
 
     /** The episode after [target] in series order, or null at the end of the series (not advancing into specials). */
     fun nextEpisode(videos: List<Video>, target: Video): Video? {
-        val sorted = videos.sortedWith(compareBy({ it.season }, { it.episode }))
+        val sorted = videos
+            .filter { if (target.season > 0) it.season > 0 else it.season == 0 }
+            .sortedWith(compareBy({ it.season }, { it.episode }))
         val at = sorted.indexOfFirst { it.id == target.id }.takeIf { it >= 0 } ?: return null
-        return sorted.getOrNull(at + 1)?.takeIf { it.season != 0 || sorted[at].season == 0 }
+        return sorted.getOrNull(at + 1)
     }
 
     /** The first episode of the next season after [season], or null if this was the last season. */

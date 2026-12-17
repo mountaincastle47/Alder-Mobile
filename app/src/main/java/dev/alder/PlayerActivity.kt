@@ -157,6 +157,10 @@ class PlayerActivity : AppCompatActivity() {
     private var sourceIndex = 0
     private var currentStream: Stream? = null
     private var resumePositionMs = 0L
+    private var finishedSaved = false
+    private var initialReadyHandled = false
+    private var userPaused = false
+    private var lastSkip85TapAt = 0L
 
     private var isPlayingState by mutableStateOf(false)
     private var isBufferingState by mutableStateOf(true)
@@ -180,7 +184,8 @@ class PlayerActivity : AppCompatActivity() {
                 val item = libraryItem ?: Library.newItem(metaId, type, titleName, intent.getStringExtra("poster"))
                 val snapshot = JSONObject(item.toString())
                 if (pos >= dur * 0.9) {
-                    Library.stopped(snapshot, nextEpisode()?.id)
+                    Library.record(snapshot, videoId, dur, dur, 0L)
+                    Library.stopped(snapshot, nextEpisode(onlyAired = false)?.id)
                 } else {
                     Library.record(snapshot, videoId, pos, dur, 0L)
                 }
@@ -289,8 +294,22 @@ class PlayerActivity : AppCompatActivity() {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBufferingState = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_READY) {
-                    durationState = player.duration.coerceAtLeast(0L)
+                    val dur = player.duration.coerceAtLeast(0L)
+                    durationState = dur
                     errorMessageState = null
+                    if (!initialReadyHandled) {
+                        initialReadyHandled = true
+                        if (resumePositionMs > 0L && dur > 30_000L &&
+                            (resumePositionMs >= dur * 0.9 || dur - resumePositionMs <= 15_000L)
+                        ) {
+                            resumePositionMs = 0L
+                            player.seekTo(0L)
+                            positionState = 0L
+                        }
+                        if (!userPaused && !isFinishing) {
+                            player.playWhenReady = true
+                        }
+                    }
                 } else if (playbackState == Player.STATE_ENDED) {
                     saveProgress(ended = true)
                     val nextEp = nextEpisode()
@@ -442,8 +461,9 @@ class PlayerActivity : AppCompatActivity() {
                 .build()
             mediaItemBuilder.setSubtitleConfigurations(listOf(subConfig))
         }
-        player.setMediaSource(mediaSourceFactory.createMediaSource(mediaItemBuilder.build()))
-        if (positionMs > 0L) player.seekTo(positionMs)
+        initialReadyHandled = false
+        finishedSaved = false
+        player.setMediaSource(mediaSourceFactory.createMediaSource(mediaItemBuilder.build()), positionMs.coerceAtLeast(0L))
         player.prepare()
         player.playWhenReady = playWhenReady
     }
@@ -470,6 +490,17 @@ class PlayerActivity : AppCompatActivity() {
                     ?: Stremio.savedLibrary(key)?.firstOrNull { it.optString("_id") == metaId }
             }.getOrNull()
             runOnUiThread { libraryItem = lib }
+
+            if (type != "movie" && videos.isEmpty()) {
+                val loadedMeta = runCatching {
+                    Stremio.addons(key).meta(type, metaId)
+                }.getOrNull()
+                if (loadedMeta != null && loadedMeta.videos.isNotEmpty()) {
+                    runOnUiThread {
+                        if (!isDestroyed) videos = loadedMeta.videos
+                    }
+                }
+            }
 
             val ep = introDbEpisode(metaId, videoId, videos)
             if (ep != null) {
@@ -499,9 +530,14 @@ class PlayerActivity : AppCompatActivity() {
         out
     }.getOrDefault(emptyList())
 
-    private fun nextEpisode(): Video? {
-        val idx = videos.indexOfFirst { it.id == videoId }
-        return if (idx >= 0 && idx + 1 < videos.size) videos[idx + 1] else null
+    private fun nextEpisode(onlyAired: Boolean = true): Video? {
+        if (videos.isEmpty()) return null
+        val epNums = episodeNumbers(videoId)
+        val current = videos.firstOrNull { it.id == videoId }
+            ?: epNums?.let { (s, e) -> videos.firstOrNull { it.season == s && it.episode == e } }
+            ?: return null
+        val next = Library.nextEpisode(videos, current) ?: return null
+        return if (onlyAired && !isEpisodeAired(next.released)) null else next
     }
 
     private fun previousEpisode(): Video? {
@@ -510,7 +546,7 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun playEpisode(ep: Video) {
-        saveProgress(ended = false)
+        if (!finishedSaved) saveProgress(ended = false)
         val epLabel = listOfNotNull(episodeNumber(ep.season, ep.episode), ep.title.takeIf { it.isNotBlank() }).joinToString(" · ")
         startActivity(
             Intent(this, PlayerActivity::class.java)
@@ -527,6 +563,7 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun saveProgress(ended: Boolean) {
         if (isTrailer) return
+        if (!ended && finishedSaved) return
         val key = authKey ?: return
         val dur = if (::player.isInitialized) player.duration.coerceAtLeast(0L) else 0L
         val pos = if (::player.isInitialized) player.currentPosition.coerceAtLeast(0L) else resumePositionMs
@@ -534,11 +571,11 @@ class PlayerActivity : AppCompatActivity() {
 
         val item = libraryItem ?: Library.newItem(metaId, type, titleName, intent.getStringExtra("poster"))
         val snapshot = JSONObject(item.toString())
-        val nextId = nextEpisode()?.id
-        if (ended) {
-            Library.stopped(snapshot, nextId)
-        } else {
-            Library.record(snapshot, videoId, pos, dur, 0L)
+        val effectivePos = if (ended) dur else pos
+        Library.record(snapshot, videoId, effectivePos, dur, 0L)
+        if (ended || pos >= dur * 0.9) {
+            Library.stopped(snapshot, nextEpisode(onlyAired = false)?.id)
+            finishedSaved = true
         }
         libraryItem = snapshot
         Screen.pool.execute {
@@ -583,7 +620,12 @@ class PlayerActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         hideSystemBars()
-        if (::player.isInitialized && checkpoint.consumeResumeOnReturn(isFinishing, isDestroyed, player.playbackState == Player.STATE_READY)) {
+        if (::player.isInitialized && checkpoint.consumeResumeOnReturn(
+                isFinishing,
+                isDestroyed,
+                player.playbackState != Player.STATE_IDLE && player.playbackState != Player.STATE_ENDED
+            )
+        ) {
             player.play()
         }
     }
@@ -1083,7 +1125,11 @@ class PlayerActivity : AppCompatActivity() {
                                 if (type == "series" && activeMarker == null) {
                                     TextButton(
                                         onClick = {
-                                            val target = (player.currentPosition + 85_000L).coerceAtMost(durationState.coerceAtLeast(0L))
+                                            val nowMs = System.currentTimeMillis()
+                                            if (nowMs - lastSkip85TapAt < 400L) return@TextButton
+                                            lastSkip85TapAt = nowMs
+                                            val maxTarget = (durationState - 5_000L).coerceAtLeast(0L)
+                                            val target = (player.currentPosition + 85_000L).coerceAtMost(maxTarget)
                                             player.seekTo(target)
                                             positionState = target
                                             seekFeedback = "+85s"
