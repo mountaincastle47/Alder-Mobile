@@ -150,7 +150,7 @@ class PlayerActivity : AppCompatActivity() {
     private var type: String = "movie"
     private var videoId: String = ""
     private var titleName: String = ""
-    private var episodeLabel: String? = null
+    private var episodeLabelState by mutableStateOf<String?>(null)
     private var isTrailer: Boolean = false
     private var libraryItem: JSONObject? = null
     private var videos: List<Video> = emptyList()
@@ -213,7 +213,6 @@ class PlayerActivity : AppCompatActivity() {
         type = intent.getStringExtra("type") ?: "movie"
         videoId = intent.getStringExtra("videoId") ?: metaId
         titleName = intent.getStringExtra("name") ?: ""
-        episodeLabel = intent.getStringExtra("episode")
         isTrailer = intent.getBooleanExtra("trailer", false)
         isBingeEpisode = intent.getBooleanExtra("binge", false)
         resumePositionMs = intent.getLongExtra("resumeAt", 0L)
@@ -234,6 +233,7 @@ class PlayerActivity : AppCompatActivity() {
                 }
             }.getOrDefault(emptyList())
         } ?: emptyList()
+        episodeLabelState = buildEpisodeLabel(videoId, videos, intent.getStringExtra("episode"))
 
         setupExoPlayer()
         loadInitialSources()
@@ -527,7 +527,10 @@ class PlayerActivity : AppCompatActivity() {
                 }.getOrNull()
                 if (loadedMeta != null && loadedMeta.videos.isNotEmpty()) {
                     runOnUiThread {
-                        if (!isDestroyed) videos = loadedMeta.videos
+                        if (!isDestroyed) {
+                            videos = loadedMeta.videos
+                            episodeLabelState = buildEpisodeLabel(videoId, loadedMeta.videos, episodeLabelState)
+                        }
                     }
                 }
             }
@@ -560,6 +563,17 @@ class PlayerActivity : AppCompatActivity() {
         add("outro", "Credits", MarkerType.CREDITS)
         out
     }.getOrDefault(emptyList())
+
+    private fun buildEpisodeLabel(videoId: String, videos: List<Video>, fallback: String?): String? {
+        val ep = videos.firstOrNull { it.id == videoId }
+        if (ep != null) {
+            return if (ep.title.isNotBlank()) "S${ep.season} · E${ep.episode} — ${ep.title}"
+            else "S${ep.season} · E${ep.episode}"
+        }
+        if (!fallback.isNullOrBlank()) return fallback
+        val nums = episodeNumbers(videoId) ?: return null
+        return "S${nums.first} · E${nums.second}"
+    }
 
     private fun nextEpisode(onlyAired: Boolean = true): Video? {
         if (videos.isEmpty()) return null
@@ -1096,14 +1110,15 @@ class PlayerActivity : AppCompatActivity() {
                                 Text(
                                     text = titleName,
                                     style = MaterialTheme.typography.titleMedium,
+                                    color = Color.White,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                if (!episodeLabel.isNullOrBlank()) {
+                                episodeLabelState?.takeIf { it.isNotBlank() }?.let { epText ->
                                     Text(
-                                        text = episodeLabel!!,
+                                        text = epText,
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = AlderColors.TextSecondary,
+                                        color = Color(0xFFE0DBD2),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -1148,7 +1163,7 @@ class PlayerActivity : AppCompatActivity() {
                         ) {
                             previousEpisode()?.let { prev ->
                                 IconButton(onClick = { playEpisode(prev, binge = false) }, modifier = Modifier.size(48.dp)) {
-                                    Icon(Icons.Rounded.SkipPrevious, contentDescription = stringResource(R.string.player_prev_episode), modifier = Modifier.size(32.dp))
+                                    Icon(Icons.Rounded.SkipPrevious, contentDescription = stringResource(R.string.player_prev_episode), tint = Color.White, modifier = Modifier.size(32.dp))
                                 }
                             }
                             IconButton(
@@ -1159,7 +1174,7 @@ class PlayerActivity : AppCompatActivity() {
                                 },
                                 modifier = Modifier.size(52.dp),
                             ) {
-                                Icon(Icons.Rounded.Replay10, contentDescription = stringResource(R.string.player_rewind_10), modifier = Modifier.size(36.dp))
+                                Icon(Icons.Rounded.Replay10, contentDescription = stringResource(R.string.player_rewind_10), tint = Color.White, modifier = Modifier.size(36.dp))
                             }
                             Surface(
                                 shape = CircleShape,
@@ -1205,11 +1220,11 @@ class PlayerActivity : AppCompatActivity() {
                                 },
                                 modifier = Modifier.size(52.dp),
                             ) {
-                                Icon(Icons.Rounded.Forward10, contentDescription = stringResource(R.string.player_forward_10), modifier = Modifier.size(36.dp))
+                                Icon(Icons.Rounded.Forward10, contentDescription = stringResource(R.string.player_forward_10), tint = Color.White, modifier = Modifier.size(36.dp))
                             }
                             nextEpisode()?.let { next ->
                                 IconButton(onClick = { playEpisode(next) }, modifier = Modifier.size(48.dp)) {
-                                    Icon(Icons.Rounded.SkipNext, contentDescription = stringResource(R.string.player_next_episode), modifier = Modifier.size(32.dp))
+                                    Icon(Icons.Rounded.SkipNext, contentDescription = stringResource(R.string.player_next_episode), tint = Color.White, modifier = Modifier.size(32.dp))
                                 }
                             }
                         }
@@ -1276,22 +1291,6 @@ class PlayerActivity : AppCompatActivity() {
                                     Icon(Icons.Rounded.Tune, contentDescription = null, tint = AlderColors.TextPrimary, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text(stringResource(R.string.details_sources), color = AlderColors.TextPrimary)
-                                }
-                                if (type == "series" && activeMarker == null) {
-                                    TextButton(
-                                        onClick = {
-                                            val nowMs = System.currentTimeMillis()
-                                            if (nowMs - lastSkip85TapAt < 400L) return@TextButton
-                                            lastSkip85TapAt = nowMs
-                                            val maxTarget = (durationState - 5_000L).coerceAtLeast(0L)
-                                            val target = (player.currentPosition + 85_000L).coerceAtMost(maxTarget)
-                                            player.seekTo(target)
-                                            positionState = target
-                                            seekFeedback = "+85s"
-                                        },
-                                    ) {
-                                        Text("+85s", color = AlderColors.Tungsten)
-                                    }
                                 }
                             }
                         }
