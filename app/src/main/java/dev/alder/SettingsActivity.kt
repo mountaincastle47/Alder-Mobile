@@ -92,7 +92,10 @@ object Settings {
     fun heroEnabled(c: Context) = prefs(c).getBoolean(profileKey(c, "heroEnabled"), true)
     fun setHeroEnabled(c: Context, on: Boolean) = prefs(c).edit().putBoolean(profileKey(c, "heroEnabled"), on).apply()
     fun oledMode(c: Context) = prefs(c).getBoolean("oledMode", false)
-    fun setOledMode(c: Context, on: Boolean) = prefs(c).edit().putBoolean("oledMode", on).apply()
+    fun setOledMode(c: Context, on: Boolean) {
+        prefs(c).edit().putBoolean("oledMode", on).apply()
+        dev.alder.ui.AlderColors.oledEnabled = on
+    }
     fun disableP2P(c: Context) = prefs(c).getBoolean("disableP2P", false)
     fun setDisableP2P(c: Context, on: Boolean) = prefs(c).edit().putBoolean("disableP2P", on).apply()
     fun streamSortOrder(c: Context) = prefs(c).getString("streamSortOrder", "quality_size") ?: "quality_size"

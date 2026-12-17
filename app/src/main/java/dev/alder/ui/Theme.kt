@@ -13,6 +13,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
@@ -26,10 +30,12 @@ import java.io.File
 import java.util.Locale
 
 object AlderColors {
-    val Base = Color(0xFF0E0C0A)
-    val Surface = Color(0xFF171411)
-    val SurfaceElevated = Color(0xFF211D18)
-    val SurfaceHighlight = Color(0xFF2C2721)
+    var oledEnabled by mutableStateOf(false)
+
+    val Base: Color get() = if (oledEnabled) Color(0xFF000000) else Color(0xFF0E0C0A)
+    val Surface: Color get() = if (oledEnabled) Color(0xFF000000) else Color(0xFF171411)
+    val SurfaceElevated: Color get() = if (oledEnabled) Color(0xFF0C0C0C) else Color(0xFF211D18)
+    val SurfaceHighlight: Color get() = if (oledEnabled) Color(0xFF181818) else Color(0xFF2C2721)
     val Tungsten = Color(0xFFF3D9B1)
     val TungstenMuted = Color(0xFFC9A87A)
     val Sage = Color(0xFF8FA39A)
@@ -39,26 +45,6 @@ object AlderColors {
     val Error = Color(0xFFE06C75)
     val Outline = Color(0xFF332D26)
 }
-
-private val AlderColorScheme = darkColorScheme(
-    primary = AlderColors.Tungsten,
-    onPrimary = AlderColors.Base,
-    primaryContainer = AlderColors.SurfaceHighlight,
-    onPrimaryContainer = AlderColors.Tungsten,
-    secondary = AlderColors.Sage,
-    onSecondary = AlderColors.Base,
-    secondaryContainer = AlderColors.SurfaceElevated,
-    onSecondaryContainer = AlderColors.TextPrimary,
-    background = AlderColors.Base,
-    onBackground = AlderColors.TextPrimary,
-    surface = AlderColors.Surface,
-    onSurface = AlderColors.TextPrimary,
-    surfaceVariant = AlderColors.SurfaceElevated,
-    onSurfaceVariant = AlderColors.TextSecondary,
-    outline = AlderColors.Outline,
-    error = AlderColors.Error,
-    onError = AlderColors.Base,
-)
 
 private var cachedSerif: FontFamily? = null
 private var cachedSans: FontFamily? = null
@@ -79,17 +65,30 @@ fun AlderTheme(
     oledMode: Boolean = Settings.oledMode(context),
     content: @Composable () -> Unit,
 ) {
+    LaunchedEffect(oledMode) {
+        AlderColors.oledEnabled = oledMode
+    }
     val serif = alderSerifFont(context)
     val sans = alderSansFont(context)
-    val scheme = if (oledMode) {
-        AlderColorScheme.copy(
-            background = Color(0xFF000000),
-            surface = Color(0xFF050505),
-            surfaceVariant = Color(0xFF0E0E0E),
-        )
-    } else {
-        AlderColorScheme
-    }
+    val scheme = darkColorScheme(
+        primary = AlderColors.Tungsten,
+        onPrimary = AlderColors.Base,
+        primaryContainer = AlderColors.SurfaceHighlight,
+        onPrimaryContainer = AlderColors.Tungsten,
+        secondary = AlderColors.Sage,
+        onSecondary = AlderColors.Base,
+        secondaryContainer = AlderColors.SurfaceElevated,
+        onSecondaryContainer = AlderColors.TextPrimary,
+        background = AlderColors.Base,
+        onBackground = AlderColors.TextPrimary,
+        surface = AlderColors.Surface,
+        onSurface = AlderColors.TextPrimary,
+        surfaceVariant = AlderColors.SurfaceElevated,
+        onSurfaceVariant = AlderColors.TextSecondary,
+        outline = AlderColors.Outline,
+        error = AlderColors.Error,
+        onError = AlderColors.Base,
+    )
     val typography = Typography(
         displaySmall = TextStyle(fontFamily = serif, fontSize = 34.sp, lineHeight = 40.sp, color = AlderColors.TextPrimary),
         headlineMedium = TextStyle(fontFamily = serif, fontSize = 28.sp, lineHeight = 34.sp, color = AlderColors.TextPrimary),
@@ -112,6 +111,9 @@ fun AlderTheme(
 }
 
 fun ComponentActivity.setupEdgeToEdgeDark() {
+    val oled = Settings.oledMode(this)
+    AlderColors.oledEnabled = oled
+    window.decorView.setBackgroundColor(if (oled) AndroidColor.BLACK else 0xFF0E0C0A.toInt())
     enableEdgeToEdge(
         statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
         navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
