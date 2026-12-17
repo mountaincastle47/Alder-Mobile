@@ -160,9 +160,12 @@ class PlayerActivity : AppCompatActivity() {
     private var finishedSaved = false
     private var initialReadyHandled = false
     private var userPaused = false
+    private var activityPaused = false
+    private var pendingPlayOnResume = false
     private var lastSkip85TapAt = 0L
 
     private var isPlayingState by mutableStateOf(false)
+    private var playWhenReadyState by mutableStateOf(true)
     private var isBufferingState by mutableStateOf(true)
     private var durationState by mutableLongStateOf(0L)
     private var positionState by mutableLongStateOf(0L)
@@ -284,11 +287,23 @@ class PlayerActivity : AppCompatActivity() {
         player = ExoPlayer.Builder(this, renderersFactory)
             .setTrackSelector(trackSelector)
             .setLoadControl(loadControlBuilder.build())
+            .setAudioAttributes(
+                androidx.media3.common.AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                    .build(),
+                true,
+            )
+            .setHandleAudioBecomingNoisy(true)
             .build()
 
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 isPlayingState = isPlaying
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                playWhenReadyState = playWhenReady
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -306,8 +321,8 @@ class PlayerActivity : AppCompatActivity() {
                             player.seekTo(0L)
                             positionState = 0L
                         }
-                        if (!userPaused && !isFinishing) {
-                            player.playWhenReady = true
+                        if (!userPaused && !activityPaused && !isFinishing && !player.playWhenReady) {
+                            player.play()
                         }
                     }
                 } else if (playbackState == Player.STATE_ENDED) {
@@ -464,9 +479,18 @@ class PlayerActivity : AppCompatActivity() {
         }
         initialReadyHandled = false
         finishedSaved = false
+        userPaused = false
+        playWhenReadyState = playWhenReady
         player.setMediaSource(mediaSourceFactory.createMediaSource(mediaItemBuilder.build()), positionMs.coerceAtLeast(0L))
         player.prepare()
-        player.playWhenReady = playWhenReady
+        if (activityPaused) {
+            pendingPlayOnResume = playWhenReady
+            player.playWhenReady = false
+        } else {
+            pendingPlayOnResume = false
+            player.playWhenReady = playWhenReady
+            if (playWhenReady) player.play()
+        }
     }
 
     private fun fetchAddonSubtitles(stream: Stream) {
@@ -610,8 +634,12 @@ class PlayerActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
+        activityPaused = true
         val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
         if (!inPip && ::player.isInitialized) {
+            if (!isFinishing && !userPaused && (player.playWhenReady || isBufferingState || sourcesQueue.isEmpty())) {
+                pendingPlayOnResume = true
+            }
             checkpoint.captureResumeOnPause(player.playWhenReady, isFinishing)
             saveProgress(ended = false)
             player.pause()
@@ -620,14 +648,19 @@ class PlayerActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        activityPaused = false
         hideSystemBars()
-        if (::player.isInitialized && checkpoint.consumeResumeOnReturn(
+        if (::player.isInitialized && !isFinishing && !isDestroyed) {
+            val resumeCheckpoint = checkpoint.consumeResumeOnReturn(
                 isFinishing,
                 isDestroyed,
                 player.playbackState != Player.STATE_IDLE && player.playbackState != Player.STATE_ENDED
             )
-        ) {
-            player.play()
+            if ((pendingPlayOnResume || resumeCheckpoint) && !userPaused) {
+                pendingPlayOnResume = false
+                player.playWhenReady = true
+                player.play()
+            }
         }
     }
 
@@ -1031,16 +1064,30 @@ class PlayerActivity : AppCompatActivity() {
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null,
                                     ) {
-                                        if (player.isPlaying) player.pause() else player.play()
+                                        if (player.playWhenReady) {
+                                            userPaused = true
+                                            player.pause()
+                                        } else {
+                                            userPaused = false
+                                            player.play()
+                                        }
                                     },
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = if (isPlayingState) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                        contentDescription = stringResource(if (isPlayingState) R.string.player_cd_pause else R.string.player_cd_play),
-                                        tint = AlderColors.Base,
-                                        modifier = Modifier.size(38.dp),
-                                    )
+                                    if (isBufferingState && playWhenReadyState) {
+                                        CircularProgressIndicator(
+                                            color = AlderColors.Base,
+                                            strokeWidth = 3.dp,
+                                            modifier = Modifier.size(30.dp),
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = if (playWhenReadyState) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                            contentDescription = stringResource(if (playWhenReadyState) R.string.player_cd_pause else R.string.player_cd_play),
+                                            tint = AlderColors.Base,
+                                            modifier = Modifier.size(38.dp),
+                                        )
+                                    }
                                 }
                             }
                             IconButton(
