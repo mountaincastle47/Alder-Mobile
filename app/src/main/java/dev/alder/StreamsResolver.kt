@@ -22,14 +22,67 @@ object StreamsResolver {
         streams: List<Stream>,
         videoId: String,
         metaId: String?,
-        maxHeight: Int = 0
+        maxHeight: Int = 0,
+        titleName: String? = null,
     ): List<Stream> {
         val prefs = context.getSharedPreferences("sources", Context.MODE_PRIVATE)
         val file = prefs.getString("file:$videoId", null)
         val binge = metaId?.let { prefs.getString("binge:$it", null) }
         val tv = Device.of(context)
         val filtered = if (Settings.disableP2P(context)) streams.filter { it.torrent == null } else streams
-        return rank(filtered, tv, Settings.displayHeight(context), file, binge, maxHeight > 0, preference(context))
+        return rank(
+            filtered,
+            tv,
+            Settings.displayHeight(context),
+            file,
+            binge,
+            maxHeight > 0,
+            preference(context),
+            Settings.streamSortOrder(context),
+            videoId,
+            titleName,
+        )
+    }
+
+    internal fun episodeAccuracy(stream: Stream, videoId: String?): Int {
+        if (videoId.isNullOrBlank()) return 1
+        val ep = episodeNumbers(videoId) ?: return 1
+        val text = "${stream.filename.orEmpty()} ${stream.description} ${stream.title}"
+        val patterns = listOf(
+            Regex("s(\\d{1,3})[\\s._-]*e(\\d{1,4})(?:\\s*[-–~]\\s*e?(\\d{1,4}))?", RegexOption.IGNORE_CASE),
+            Regex("\\b(\\d{1,2})x(\\d{1,4})(?:\\s*[-–~]\\s*(\\d{1,4}))?\\b", RegexOption.IGNORE_CASE),
+            Regex("season[\\s._-]*(\\d{1,3})[\\s._-]+episode[\\s._-]*(\\d{1,4})", RegexOption.IGNORE_CASE),
+        )
+        val found = mutableListOf<Triple<Int, Int, Int>>()
+        for (re in patterns) {
+            for (m in re.findAll(text)) {
+                val s = m.groupValues[1].toIntOrNull() ?: continue
+                val e1 = m.groupValues[2].toIntOrNull() ?: continue
+                val e2 = m.groupValues.getOrNull(3)?.toIntOrNull()?.coerceAtLeast(e1) ?: e1
+                found += Triple(s, e1, e2)
+            }
+        }
+        if (found.isEmpty()) return 1
+        return if (found.any { (s, e1, e2) -> s == ep.first && ep.second in e1..e2 }) 2 else 0
+    }
+
+    internal fun titleAccuracy(stream: Stream, titleName: String?): Int {
+        if (titleName.isNullOrBlank()) return 1
+        val stopWords = setOf("the", "and", "for", "with", "from", "of", "in", "on", "at", "to", "a", "an")
+        val tokens = titleName.lowercase()
+            .replace(Regex("[^a-z0-9\\s]"), " ")
+            .split(Regex("\\s+"))
+            .filter { it.length >= 2 && it !in stopWords }
+        if (tokens.isEmpty()) return 1
+        val release = (stream.filename ?: stream.description.ifBlank { stream.title })
+            .lowercase()
+            .replace(Regex("[^a-z0-9\\s]"), " ")
+        val matches = tokens.count { it in release }
+        return when {
+            matches == 0 -> 0
+            matches == tokens.size || (tokens.size >= 2 && matches >= 2) -> 2
+            else -> 1
+        }
     }
 
     internal fun rank(
@@ -39,23 +92,43 @@ object StreamsResolver {
         file: String?,
         binge: String?,
         lower: Boolean,
-        prefer: (Stream) -> Int
+        prefer: (Stream) -> Int,
+        sortOrder: String = "quality_size",
+        videoId: String? = null,
+        titleName: String? = null,
     ): List<Stream> {
         val displayHeight = if (displayOverride > 0) displayOverride else tv.height
-        // P2P after every direct or debrid source: peers start slower and can't be checked first.
-        // A P2P source its add-on says nobody shares (👤 0) can't start: after every other.
-        return streams.sortedWith(compareBy<Stream> { it.torrent != null }
-            .thenBy { it.torrent != null && it.seeders == 0 }
-            .thenByDescending { if (lower) it.height else 0 }
-            .thenByDescending { file != null && it.filename == file }
-            .thenByDescending { binge != null && it.bingeGroup == binge }
-            .thenBy { it.awkward }
-            .thenBy { it.dolbyVisionOnly && !tv.dolbyVision }
-            .thenByDescending { it.fit(tv, displayHeight) }
-            .thenByDescending(prefer)
-            // Among equally preferred sources, the sharpest picture the TV can show, not the add-on's first.
-            .thenByDescending { if (it.height <= displayHeight) it.height else 0 }
-            .thenByDescending { if (it.torrent != null) it.seeders ?: 0 else 0 })
+        val indexed = streams.withIndex().toList()
+        val cmp = compareByDescending<IndexedValue<Stream>> { episodeAccuracy(it.value, videoId) }
+            .thenByDescending { titleAccuracy(it.value, titleName) }
+            .thenBy { it.value.isSample }
+            .thenByDescending { it.value.cacheTier }
+            .thenBy { it.value.torrent != null && it.value.seeders == 0 }
+            .thenByDescending { if (lower) it.value.height else 0 }
+            .thenByDescending { file != null && it.value.filename == file }
+            .thenByDescending { binge != null && it.value.bingeGroup == binge }
+            .thenBy { it.value.awkward }
+            .thenBy { it.value.dolbyVisionOnly && !tv.dolbyVision }
+            .thenByDescending { it.value.fit(tv, displayHeight) }
+            .let { base ->
+                when (sortOrder) {
+                    "addon_order" -> base.thenBy { it.index }
+                    "size_quality" -> base
+                        .thenByDescending { it.value.size }
+                        .thenByDescending { prefer(it.value) }
+                        .thenByDescending { if (it.value.height <= displayHeight) it.value.height else 0 }
+                    "quality_smallest" -> base
+                        .thenByDescending { prefer(it.value) }
+                        .thenByDescending { if (it.value.height <= displayHeight) it.value.height else 0 }
+                        .thenBy { if (it.value.size > 0L) it.value.size else Long.MAX_VALUE }
+                    else -> base
+                        .thenByDescending { prefer(it.value) }
+                        .thenByDescending { if (it.value.height <= displayHeight) it.value.height else 0 }
+                        .thenByDescending { it.value.size }
+                }
+            }
+            .thenByDescending { if (it.value.torrent != null) it.value.seeders ?: 0 else 0 }
+        return indexed.sortedWith(cmp).map { it.value }
     }
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -133,6 +206,7 @@ object StreamsResolver {
         metaId: String,
         authKey: String?,
         maxHeight: Int = 0,
+        titleName: String? = null,
         executor: Executor = Screen.pool,
         mainHandler: Handler = Handler(Looper.getMainLooper()),
         onPreferredReady: (List<PlaybackSource>) -> Unit,
@@ -186,7 +260,7 @@ object StreamsResolver {
                 val preferredOnly = pending && languages.isNotEmpty()
                 if (preferredOnly && preferredStarted) return
                 val ready = readyStreams(answers, allowGaps)
-                val ranked = rank(context, ready.filter(eligible), videoId, metaId, maxHeight)
+                val ranked = rank(context, ready.filter(eligible), videoId, metaId, maxHeight, titleName)
                 // A known preferred-language source can start now. Fallbacks wait for every add-on.
                 if (preferredOnly) {
                     val preferred = playbackQueue(ranked, languages.take(1))

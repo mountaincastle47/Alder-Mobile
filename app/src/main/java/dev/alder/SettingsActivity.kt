@@ -95,6 +95,8 @@ object Settings {
     fun setOledMode(c: Context, on: Boolean) = prefs(c).edit().putBoolean("oledMode", on).apply()
     fun disableP2P(c: Context) = prefs(c).getBoolean("disableP2P", false)
     fun setDisableP2P(c: Context, on: Boolean) = prefs(c).edit().putBoolean("disableP2P", on).apply()
+    fun streamSortOrder(c: Context) = prefs(c).getString("streamSortOrder", "quality_size") ?: "quality_size"
+    fun setStreamSortOrder(c: Context, value: String) = prefs(c).edit().putString("streamSortOrder", value).apply()
     fun autoSkipIntro(c: Context) = prefs(c).getBoolean("autoSkipIntro", false)
     fun setAutoSkipIntro(c: Context, on: Boolean) = prefs(c).edit().putBoolean("autoSkipIntro", on).apply()
     fun subtitlePosition(c: Context) = prefs(c).getInt("subPos", 12).coerceIn(0, 80)

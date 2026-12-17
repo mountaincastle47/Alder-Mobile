@@ -360,6 +360,7 @@ class PlayerActivity : AppCompatActivity() {
             videoId = videoId,
             metaId = metaId,
             authKey = authKey,
+            titleName = titleName,
             onPreferredReady = { list ->
                 if (sourcesQueue.isEmpty() && list.isNotEmpty()) {
                     sourcesQueue.addAll(list)

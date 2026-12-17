@@ -61,7 +61,7 @@ class StreamsActivity : AppCompatActivity() {
                             val found = addons.flatMap { addon ->
                                 runCatching { addon.streams(type, videoId, supportsTorrentPlayback).playable }.getOrDefault(emptyList())
                             }.filter { it.isVideo && it.playableOn(tv) }
-                            StreamsResolver.rank(this@StreamsActivity, found, videoId, metaId)
+                            StreamsResolver.rank(this@StreamsActivity, found, videoId, metaId, titleName = name)
                         }
                     }
                     loading = false

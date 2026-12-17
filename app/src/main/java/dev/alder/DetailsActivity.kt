@@ -243,7 +243,7 @@ private fun DetailsScreen(
                     val found = addons.flatMap { addon ->
                         runCatching { addon.streams(type, videoId, supportsTorrentPlayback).playable }.getOrDefault(emptyList())
                     }.filter { it.isVideo && it.playableOn(tv) }
-                    StreamsResolver.rank(context, found, videoId, metaId)
+                    StreamsResolver.rank(context, found, videoId, metaId, titleName = meta?.name ?: initialName)
                 }
             }
             loadingStreams = false

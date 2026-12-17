@@ -97,6 +97,7 @@ fun SettingsScreen(
     val subPos = remember(refreshTick) { Settings.subtitlePosition(context) }
     val subColor = remember(refreshTick) { Settings.subtitleColorName(context) }
     val alwaysList = remember(refreshTick) { Settings.alwaysList(context) }
+    val streamSortOrder = remember(refreshTick) { Settings.streamSortOrder(context) }
     val disableP2P = remember(refreshTick) { Settings.disableP2P(context) }
     val autoSkipIntro = remember(refreshTick) { Settings.autoSkipIntro(context) }
     val decodeAudio = remember(refreshTick) { Settings.decodeAudio(context) }
@@ -444,6 +445,31 @@ fun SettingsScreen(
                     onCheckedChange = {
                         Settings.setClearDialogue(context, it)
                         refreshTick++
+                    },
+                )
+                HorizontalDivider(color = AlderColors.Outline)
+                SettingValueRow(
+                    title = "Stream Picking Order",
+                    value = when (streamSortOrder) {
+                        "size_quality" -> "Cached → Largest Size → Quality"
+                        "quality_smallest" -> "Cached → Highest Quality → Smallest Size"
+                        "addon_order" -> "Cached → Add-on Order"
+                        else -> "Cached → Highest Quality → Largest Size"
+                    },
+                    onClick = {
+                        activeDialog = SettingChoiceSpec(
+                            title = "Stream Picking Order",
+                            options = listOf(
+                                "quality_size" to "Cached → Highest Quality → Largest Size",
+                                "size_quality" to "Cached → Largest Size → Highest Quality",
+                                "quality_smallest" to "Cached → Highest Quality → Smallest Size",
+                                "addon_order" to "Cached → Add-on Order",
+                            ),
+                            current = streamSortOrder,
+                        ) { v ->
+                            Settings.setStreamSortOrder(context, v as String)
+                            refreshTick++
+                        }
                     },
                 )
                 HorizontalDivider(color = AlderColors.Outline)

@@ -55,4 +55,39 @@ class ParityFeaturesTest {
         assertFalse(Library.nextEpisodePending(movie))
         assertTrue(Library.continueWatching(listOf(movie)).isEmpty())
     }
+
+    @Test
+    fun streamPickingPrioritizesAccurateEpisodeTitleAndCachedDebridWithCustomSortOrders() {
+        val device = Device(height = 2160, hdr = true, dolbyVision = true, hevc = true, av1 = true)
+        fun mk(desc: String, url: String, sizeGb: Long, fname: String? = null) = Stream(
+            title = desc,
+            description = desc,
+            url = url,
+            headers = emptyMap(),
+            size = sizeGb * 1_073_741_824L,
+            filename = fname ?: desc,
+            bingeGroup = null,
+            torrent = null,
+        )
+        val wrongShow = mk("[RD+] Different.Show.S01E01.2160p", "https://d/wrong-show", 20)
+        val wrongEp = mk("[RD+] Love.Death.and.Robots.S02E01.2160p", "https://d/wrong-ep", 12)
+        val uncached = mk("[RD download] Love.Death.and.Robots.S01E01.2160p", "https://d/uncached", 15)
+        val sample = mk("[RD+] Love.Death.and.Robots.S01E01.SAMPLE.2160p", "https://d/sample", 2)
+        val cached1080Huge = mk("[RD+] Love.Death.and.Robots.S01E01.1080p", "https://d/1080-huge", 14)
+        val cached4kSmall = mk("[RD+] Love.Death.and.Robots.S01E01.2160p", "https://d/4k-small", 3)
+        val cached4kLarge = mk("[RD+] Love.Death.and.Robots.S01E01.2160p", "https://d/4k-large", 8)
+        val list = listOf(wrongShow, wrongEp, uncached, sample, cached1080Huge, cached4kSmall, cached4kLarge)
+
+        val qualitySize = StreamsResolver.rank(list, device, 2160, null, null, false, { 0 }, "quality_size", "tt9561862:1:1", "Love, Death & Robots")
+        assertEquals("https://d/4k-large", qualitySize.first().url)
+
+        val sizeQuality = StreamsResolver.rank(list, device, 2160, null, null, false, { 0 }, "size_quality", "tt9561862:1:1", "Love, Death & Robots")
+        assertEquals("https://d/1080-huge", sizeQuality.first().url)
+
+        val qualitySmallest = StreamsResolver.rank(list, device, 2160, null, null, false, { 0 }, "quality_smallest", "tt9561862:1:1", "Love, Death & Robots")
+        assertEquals("https://d/4k-small", qualitySmallest.first().url)
+
+        val addonOrder = StreamsResolver.rank(list, device, 2160, null, null, false, { 0 }, "addon_order", "tt9561862:1:1", "Love, Death & Robots")
+        assertEquals("https://d/1080-huge", addonOrder.first().url)
+    }
 }

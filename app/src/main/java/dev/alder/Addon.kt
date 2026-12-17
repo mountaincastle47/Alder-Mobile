@@ -436,6 +436,28 @@ class Stream(
     /** True when [open] is instant (a link), so the player needn't wait for it on another thread. */
     val opensAtOnce get() = torrent == null
 
+    /** Debrid cache tier: 3 = cached debrid, 2 = direct HTTP/unspecified, 1 = uncached debrid, 0 = P2P torrent. */
+    val isUncachedDebrid: Boolean = torrent == null && Regex(
+        "\\b(rd|ad|pm|tb|ed|dl|oc)\\s*(download|uncached)\\b|\\b(uncached|not\\s*cached)\\b|⏳",
+        RegexOption.IGNORE_CASE,
+    ).containsMatchIn("$title\n$description")
+    val isCachedDebrid: Boolean = torrent == null && !isUncachedDebrid && (
+        debrid != null || Regex(
+            "\\[(rd|ad|pm|tb|ed|dl|oc)\\+\\]|\\b(rd\\+|ad\\+|pm\\+|tb\\+|cached|instant)\\b|⚡",
+            RegexOption.IGNORE_CASE,
+        ).containsMatchIn("$title\n$description")
+    )
+    val cacheTier: Int get() = when {
+        torrent != null -> 0
+        isUncachedDebrid -> 1
+        isCachedDebrid -> 3
+        else -> 2
+    }
+    val isSample: Boolean = Regex(
+        "\\b(sample|trailer|featurette|behind[\\s._-]+the[\\s._-]+scenes|bonus|extras?)\\b",
+        RegexOption.IGNORE_CASE,
+    ).containsMatchIn("${filename.orEmpty()} $title $description")
+
     /** Peers sharing it, as the add-on writes them ("👤 52"); null when it doesn't say. Matters only for P2P. */
     val seeders: Int? = seedersIn("$title\n$description")
 
