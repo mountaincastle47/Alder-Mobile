@@ -164,11 +164,13 @@ class PlayerActivity : AppCompatActivity() {
     private var userPaused = false
     private var activityPaused = false
     private var pendingPlayOnResume = false
+    private var isBingeEpisode = false
     private var lastSkip85TapAt = 0L
 
     private var isPlayingState by mutableStateOf(false)
     private var playWhenReadyState by mutableStateOf(true)
     private var isBufferingState by mutableStateOf(true)
+    private var introDbResolved by mutableStateOf(false)
     private var durationState by mutableLongStateOf(0L)
     private var positionState by mutableLongStateOf(0L)
     private var statusMessageState by mutableStateOf("")
@@ -213,6 +215,7 @@ class PlayerActivity : AppCompatActivity() {
         titleName = intent.getStringExtra("name") ?: ""
         episodeLabel = intent.getStringExtra("episode")
         isTrailer = intent.getBooleanExtra("trailer", false)
+        isBingeEpisode = intent.getBooleanExtra("binge", false)
         resumePositionMs = intent.getLongExtra("resumeAt", 0L)
         pictureFitState = Settings.pictureFit(this)
 
@@ -538,6 +541,7 @@ class PlayerActivity : AppCompatActivity() {
                     runOnUiThread { timelineMarkersState = markers }
                 }
             }
+            runOnUiThread { introDbResolved = true }
         }
     }
 
@@ -572,7 +576,7 @@ class PlayerActivity : AppCompatActivity() {
         return if (idx > 0) videos[idx - 1] else null
     }
 
-    private fun playEpisode(ep: Video) {
+    private fun playEpisode(ep: Video, binge: Boolean = true) {
         if (!finishedSaved) saveProgress(ended = false)
         val epLabel = listOfNotNull(episodeNumber(ep.season, ep.episode), ep.title.takeIf { it.isNotBlank() }).joinToString(" · ")
         startActivity(
@@ -580,6 +584,7 @@ class PlayerActivity : AppCompatActivity() {
                 .putExtras(intent)
                 .putExtra("videoId", ep.id)
                 .putExtra("episode", epLabel)
+                .putExtra("binge", binge)
                 .apply {
                     removeExtra("sources")
                     removeExtra("resumeAt")
@@ -695,6 +700,7 @@ class PlayerActivity : AppCompatActivity() {
         var clearDialogue by remember { mutableStateOf(Settings.clearDialogue(context)) }
         var subPositionPct by remember { mutableIntStateOf(Settings.subtitlePosition(context)) }
         val autoSkippedMarkers = remember(videoId) { mutableStateListOf<Long>() }
+        var autoFallbackDone by remember(videoId) { mutableStateOf(false) }
 
         val sourcePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
             if (res.resultCode == Activity.RESULT_OK) {
@@ -753,7 +759,8 @@ class PlayerActivity : AppCompatActivity() {
         LaunchedEffect(activeMarker?.timeMs, isPlayingState) {
             val m = activeMarker ?: return@LaunchedEffect
             val end = m.endMs ?: return@LaunchedEffect
-            if (Settings.autoSkipIntro(context) &&
+            val effectiveAutoSkip = Settings.autoSkipIntro(context) || (Settings.autoSkipBinge(context) && isBingeEpisode)
+            if (effectiveAutoSkip &&
                 (m.type == MarkerType.INTRO || m.type == MarkerType.RECAP) &&
                 m.timeMs !in autoSkippedMarkers
             ) {
@@ -761,6 +768,29 @@ class PlayerActivity : AppCompatActivity() {
                 player.seekTo(end)
                 positionState = end
                 seekFeedback = "Skipped ${m.title}"
+            }
+        }
+
+        LaunchedEffect(introDbResolved, positionState, durationState, isPlayingState) {
+            if (type == "series" && !isTrailer && introDbResolved && !autoFallbackDone &&
+                durationState > 180_000L && positionState in 3_000L..20_000L
+            ) {
+                val hasVerified = timelineMarkersState.any { it.type == MarkerType.INTRO || it.type == MarkerType.RECAP }
+                val decision = Settings.shouldAutoSkipIntro(
+                    alwaysSkip = Settings.autoSkipIntro(context),
+                    bingeSkip = Settings.autoSkipBinge(context),
+                    isBinge = isBingeEpisode,
+                    mode = Settings.autoSkipMode(context),
+                    hasVerifiedIntro = hasVerified,
+                )
+                if (decision == "auto") {
+                    autoFallbackDone = true
+                    val maxTarget = (durationState - 5_000L).coerceAtLeast(0L)
+                    val target = (positionState + 85_000L).coerceAtMost(maxTarget)
+                    player.seekTo(target)
+                    positionState = target
+                    seekFeedback = "Auto-skipped intro"
+                }
             }
         }
 
@@ -1094,7 +1124,7 @@ class PlayerActivity : AppCompatActivity() {
                             modifier = Modifier.align(Alignment.Center),
                         ) {
                             previousEpisode()?.let { prev ->
-                                IconButton(onClick = { playEpisode(prev) }, modifier = Modifier.size(48.dp)) {
+                                IconButton(onClick = { playEpisode(prev, binge = false) }, modifier = Modifier.size(48.dp)) {
                                     Icon(Icons.Rounded.SkipPrevious, contentDescription = stringResource(R.string.player_prev_episode), modifier = Modifier.size(32.dp))
                                 }
                             }

@@ -90,4 +90,14 @@ class ParityFeaturesTest {
         val addonOrder = StreamsResolver.rank(list, device, 2160, null, null, false, { 0 }, "addon_order", "tt9561862:1:1", "Love, Death & Robots")
         assertEquals("https://d/1080-huge", addonOrder.first().url)
     }
+
+    @Test
+    fun bingeAndAlwaysAutoSkipPolicySupportsVerifiedOnlyAndAutomaticMode() {
+        assertEquals("none", Settings.shouldAutoSkipIntro(alwaysSkip = false, bingeSkip = true, isBinge = false, mode = "verified_only", hasVerifiedIntro = true))
+        assertEquals("verified", Settings.shouldAutoSkipIntro(alwaysSkip = false, bingeSkip = true, isBinge = true, mode = "verified_only", hasVerifiedIntro = true))
+        assertEquals("verified", Settings.shouldAutoSkipIntro(alwaysSkip = true, bingeSkip = false, isBinge = false, mode = "verified_only", hasVerifiedIntro = true))
+        assertEquals("none", Settings.shouldAutoSkipIntro(alwaysSkip = false, bingeSkip = true, isBinge = true, mode = "verified_only", hasVerifiedIntro = false))
+        assertEquals("auto", Settings.shouldAutoSkipIntro(alwaysSkip = false, bingeSkip = true, isBinge = true, mode = "verified_and_auto", hasVerifiedIntro = false))
+        assertEquals("verified", Settings.shouldAutoSkipIntro(alwaysSkip = true, bingeSkip = false, isBinge = false, mode = "verified_and_auto", hasVerifiedIntro = true))
+    }
 }

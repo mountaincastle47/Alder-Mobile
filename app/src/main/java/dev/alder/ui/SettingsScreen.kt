@@ -100,6 +100,8 @@ fun SettingsScreen(
     val streamSortOrder = remember(refreshTick) { Settings.streamSortOrder(context) }
     val disableP2P = remember(refreshTick) { Settings.disableP2P(context) }
     val autoSkipIntro = remember(refreshTick) { Settings.autoSkipIntro(context) }
+    val autoSkipBinge = remember(refreshTick) { Settings.autoSkipBinge(context) }
+    val autoSkipMode = remember(refreshTick) { Settings.autoSkipMode(context) }
     val decodeAudio = remember(refreshTick) { Settings.decodeAudio(context) }
     val clearDialogue = remember(refreshTick) { Settings.clearDialogue(context) }
     val blurThumbnails = remember(refreshTick) { Settings.blurThumbnails(context) }
@@ -484,12 +486,40 @@ fun SettingsScreen(
                 )
                 HorizontalDivider(color = AlderColors.Outline)
                 SettingSwitchRow(
-                    title = "Auto-Skip Intros & Recaps",
-                    subtitle = "Automatically jump past registered IntroDB intros and recaps",
+                    title = "Auto-Skip Intros While Binge-Watching",
+                    subtitle = "Netflix-style: automatically skip intros when advancing to the next episode",
+                    checked = autoSkipBinge,
+                    onCheckedChange = {
+                        Settings.setAutoSkipBinge(context, it)
+                        refreshTick++
+                    },
+                )
+                HorizontalDivider(color = AlderColors.Outline)
+                SettingSwitchRow(
+                    title = "Always Auto-Skip Intros",
+                    subtitle = "Automatically skip intros even on the first episode you start",
                     checked = autoSkipIntro,
                     onCheckedChange = {
                         Settings.setAutoSkipIntro(context, it)
                         refreshTick++
+                    },
+                )
+                HorizontalDivider(color = AlderColors.Outline)
+                SettingValueRow(
+                    title = "Auto-Skip Source",
+                    value = if (autoSkipMode == "verified_and_auto") "Verified + Auto" else "Verified only",
+                    onClick = {
+                        activeDialog = SettingChoiceSpec(
+                            title = "Auto-Skip Source",
+                            options = listOf(
+                                "verified_only" to "Verified Intros Only (IntroDB)",
+                                "verified_and_auto" to "Verified + Automatic Detection",
+                            ),
+                            current = autoSkipMode,
+                        ) { v ->
+                            Settings.setAutoSkipMode(context, v as String)
+                            refreshTick++
+                        }
                     },
                 )
                 HorizontalDivider(color = AlderColors.Outline)

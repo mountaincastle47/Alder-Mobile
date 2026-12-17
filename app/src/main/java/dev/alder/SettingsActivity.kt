@@ -102,6 +102,23 @@ object Settings {
     fun setStreamSortOrder(c: Context, value: String) = prefs(c).edit().putString("streamSortOrder", value).apply()
     fun autoSkipIntro(c: Context) = prefs(c).getBoolean("autoSkipIntro", false)
     fun setAutoSkipIntro(c: Context, on: Boolean) = prefs(c).edit().putBoolean("autoSkipIntro", on).apply()
+    fun autoSkipBinge(c: Context) = prefs(c).getBoolean("autoSkipBinge", true)
+    fun setAutoSkipBinge(c: Context, on: Boolean) = prefs(c).edit().putBoolean("autoSkipBinge", on).apply()
+    fun autoSkipMode(c: Context) = prefs(c).getString("autoSkipMode", "verified_only") ?: "verified_only"
+    fun setAutoSkipMode(c: Context, value: String) = prefs(c).edit().putString("autoSkipMode", value).apply()
+
+    fun shouldAutoSkipIntro(
+        alwaysSkip: Boolean,
+        bingeSkip: Boolean,
+        isBinge: Boolean,
+        mode: String,
+        hasVerifiedIntro: Boolean,
+    ): String {
+        val active = alwaysSkip || (bingeSkip && isBinge)
+        if (!active) return "none"
+        if (hasVerifiedIntro) return "verified"
+        return if (mode == "verified_and_auto") "auto" else "none"
+    }
     fun subtitlePosition(c: Context) = prefs(c).getInt("subPos", 12).coerceIn(0, 80)
     fun setSubtitlePosition(c: Context, pct: Int) = prefs(c).edit().putInt("subPos", pct.coerceIn(0, 80)).apply()
     /** "imdb", "letterboxd", "both", or "off"; Letterboxd needs [mdblistKey] and covers films only. */
