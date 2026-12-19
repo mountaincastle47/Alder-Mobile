@@ -412,7 +412,7 @@ fun SettingsScreen(
                     title = strPrefAudio,
                     value = Languages.name(audioLang),
                     onClick = {
-                        val langs = (listOf("ko", "en") + Languages.all).distinct().take(30).map { it to Languages.name(it) }
+                        val langs = (listOf("ko", "en") + Languages.all).distinct().map { it to Languages.name(it) }
                         activeDialog = SettingChoiceSpec(
                             title = strPrefAudio,
                             options = langs,
@@ -597,7 +597,7 @@ fun SettingsScreen(
                     title = strSubLang,
                     value = Languages.name(subLang),
                     onClick = {
-                        val langs = (listOf("ko", "en") + Languages.all).distinct().take(30).map { it to Languages.name(it) }
+                        val langs = (listOf("ko", "en") + Languages.all).distinct().map { it to Languages.name(it) }
                         activeDialog = SettingChoiceSpec(
                             title = strSubLang,
                             options = langs,

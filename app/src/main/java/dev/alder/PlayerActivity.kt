@@ -554,6 +554,7 @@ class PlayerActivity : AppCompatActivity() {
         val releaseText = listOfNotNull(currentStream?.filename, currentStream?.title, titleName).joinToString(" ")
         val videoDurationMs = durationState
         val videoFps = player.videoFormat?.frameRate?.takeIf { it > 1f }?.toDouble()
+        val refSubUrl = addonSubtitlesState.firstOrNull { it.matchType.equals("h", true) }?.url
         Screen.pool.execute {
             val picked = SmartSubtitlePicker.pickBestVerified(
                 cacheDir = cacheDir,
@@ -563,6 +564,7 @@ class PlayerActivity : AppCompatActivity() {
                 videoDurationMs = videoDurationMs,
                 videoFps = videoFps,
                 skipUrls = skipUrls,
+                referenceUrl = refSubUrl,
             )
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
@@ -589,14 +591,18 @@ class PlayerActivity : AppCompatActivity() {
     private fun fetchAddonSubtitles(stream: Stream) {
         val key = authKey ?: return
         val wantSub = Settings.subtitleLanguage(this)
+        val openedSnap = openedSource
         Screen.pool.execute {
+            val osHash = openedSnap?.let { SmartSubtitlePicker.computeOpenSubtitlesHash(it.url, it.headers) }
             val subAddons = runCatching {
                 Stremio.addons(key).filter { it.serves("subtitles", type, videoId) }
             }.getOrDefault(emptyList())
             val completion = java.util.concurrent.ExecutorCompletionService<List<Subtitle>>(Screen.pool)
             val futures = subAddons.map { addon ->
                 completion.submit {
-                    runCatching { addon.subtitles(type, videoId, stream) }.getOrDefault(emptyList())
+                    runCatching {
+                        addon.subtitles(type, videoId, stream, osHash?.first, osHash?.second ?: 0L)
+                    }.getOrDefault(emptyList())
                 }
             }
             val collected = mutableListOf<Subtitle>()

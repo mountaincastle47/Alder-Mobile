@@ -64,6 +64,25 @@ object SmartSubtitlePicker {
         Triple("hu", "Hungarian", setOf("hu", "hun", "hungarian")),
         Triple("ro", "Romanian", setOf("ro", "rum", "ron", "romanian")),
         Triple("uk", "Ukrainian", setOf("uk", "ukr", "ukrainian")),
+        Triple("af", "Afrikaans", setOf("af", "afr", "afrikaans")),
+        Triple("sq", "Albanian", setOf("sq", "alb", "sqi", "albanian")),
+        Triple("bn", "Bengali", setOf("bn", "ben", "bengali")),
+        Triple("bg", "Bulgarian", setOf("bg", "bul", "bulgarian")),
+        Triple("ca", "Catalan", setOf("ca", "cat", "catalan")),
+        Triple("hr", "Croatian", setOf("hr", "hrv", "croatian")),
+        Triple("et", "Estonian", setOf("et", "est", "estonian")),
+        Triple("is", "Icelandic", setOf("is", "ice", "isl", "icelandic")),
+        Triple("lv", "Latvian", setOf("lv", "lav", "latvian")),
+        Triple("lt", "Lithuanian", setOf("lt", "lit", "lithuanian")),
+        Triple("ms", "Malay", setOf("ms", "may", "msa", "malay")),
+        Triple("fa", "Persian", setOf("fa", "per", "fas", "persian")),
+        Triple("sr", "Serbian", setOf("sr", "srp", "serbian")),
+        Triple("sk", "Slovak", setOf("sk", "slo", "slk", "slovak")),
+        Triple("sl", "Slovenian", setOf("sl", "slv", "slovenian")),
+        Triple("tl", "Tagalog", setOf("tl", "tgl", "tagalog", "fil")),
+        Triple("ta", "Tamil", setOf("ta", "tam", "tamil")),
+        Triple("te", "Telugu", setOf("te", "tel", "telugu")),
+        Triple("ur", "Urdu", setOf("ur", "urd", "urdu")),
     )
 
     private val knownGroups = setOf(
@@ -323,6 +342,193 @@ object SmartSubtitlePicker {
         return Result.success(VerifiedSub(ext, rescaled, cueCount, note))
     }
 
+    fun computeHashFromChunks(totalSize: Long, head: ByteArray, tail: ByteArray): String {
+        var hash = totalSize
+        fun addChunk(buf: ByteArray) {
+            val limit = buf.size - (buf.size % 8)
+            var i = 0
+            while (i < limit) {
+                var v = 0L
+                for (b in 0 until 8) {
+                    v = v or ((buf[i + b].toLong() and 0xFFL) shl (b * 8))
+                }
+                hash += v
+                i += 8
+            }
+        }
+        addChunk(head)
+        addChunk(tail)
+        return "%016x".format(Locale.US, hash)
+    }
+
+    fun computeOpenSubtitlesHash(url: String, headers: Map<String, String> = emptyMap()): Pair<String, Long>? {
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return null
+        return runCatching {
+            fun fetchRange(range: String): Triple<Int, String?, ByteArray>? {
+                val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+                conn.connectTimeout = 4_000
+                conn.readTimeout = 4_000
+                conn.instanceFollowRedirects = true
+                conn.setRequestProperty("User-Agent", "Alder/1.0")
+                conn.setRequestProperty("Range", range)
+                headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
+                val code = conn.responseCode
+                if (code !in 200..299 && code != 206) {
+                    conn.disconnect()
+                    return null
+                }
+                val contentRange = conn.getHeaderField("Content-Range")
+                val bytes = conn.inputStream.use { input ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(8192)
+                    while (out.size() < 65_536) {
+                        val n = input.read(buf, 0, minOf(buf.size, 65_536 - out.size()))
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                    }
+                    out.toByteArray()
+                }
+                conn.disconnect()
+                return Triple(code, contentRange, bytes)
+            }
+
+            val (_, cr, head) = fetchRange("bytes=0-65535") ?: return@runCatching null
+            if (head.size < 65_536) return@runCatching null
+            val totalSize = cr?.substringAfterLast('/')?.trim()?.toLongOrNull() ?: return@runCatching null
+            if (totalSize < 131_072L) return@runCatching null
+
+            val tailStart = totalSize - 65_536L
+            val tailEnd = totalSize - 1L
+            val (_, _, tail) = fetchRange("bytes=$tailStart-$tailEnd") ?: return@runCatching null
+            if (tail.size < 65_536) return@runCatching null
+
+            computeHashFromChunks(totalSize, head, tail) to totalSize
+        }.getOrNull()
+    }
+
+    private fun collectCueStartsMs(text: String): LongArray {
+        val list = mutableListOf<Long>()
+        for (line in text.lines()) {
+            val arrow = line.indexOf("-->")
+            if (arrow > 0) {
+                val left = line.substring(0, arrow)
+                val right = line.substring(arrow + 3).trimStart().takeWhile { !it.isWhitespace() }
+                if (parseSrtTimestampMs(right) != null) {
+                    parseSrtTimestampMs(left)?.let { list += it }
+                }
+            }
+        }
+        return list.toLongArray().apply { sort() }
+    }
+
+    fun autoSyncAgainstReference(targetText: String, refText: String): Triple<Double, Long, String>? {
+        val tStarts = collectCueStartsMs(targetText)
+        val rStarts = collectCueStartsMs(refText)
+        if (tStarts.size < 10 || rStarts.size < 10) return null
+
+        val scales = listOf(
+            1.0 to "",
+            (25.0 / 23.976) to "25→23.976fps",
+            (23.976 / 25.0) to "23.976→25fps",
+            (25.0 / 24.0) to "25→24fps",
+            (24.0 / 25.0) to "24→25fps",
+        )
+        val maxShift = 45_000L
+        val binMs = 200L
+        val numBins = ((maxShift * 2L) / binMs).toInt() + 1
+
+        var bestScore = 0
+        var bestScale = 1.0
+        var bestLabel = ""
+        var bestOffsetMs = 0L
+
+        for ((scale, label) in scales) {
+            val bins = IntArray(numBins)
+            var rLo = 0
+            for (ts in tStarts) {
+                val scaled = (ts * scale).roundToLong()
+                while (rLo < rStarts.size && rStarts[rLo] < scaled - maxShift) rLo++
+                var j = rLo
+                while (j < rStarts.size && rStarts[j] <= scaled + maxShift) {
+                    val idx = ((rStarts[j] - scaled + maxShift) / binMs).toInt()
+                    if (idx in 0 until numBins) bins[idx]++
+                    j++
+                }
+            }
+            var peakIdx = 0
+            var peakVal = 0
+            for (i in 1 until (numBins - 1)) {
+                val v = bins[i - 1] + bins[i] + bins[i + 1]
+                if (v > peakVal) {
+                    peakVal = v
+                    peakIdx = i
+                }
+            }
+            if (peakVal > bestScore) {
+                val center = peakIdx * binMs - maxShift
+                val diffs = mutableListOf<Long>()
+                var rLo2 = 0
+                for (ts in tStarts) {
+                    val scaled = (ts * scale).roundToLong()
+                    while (rLo2 < rStarts.size && rStarts[rLo2] < scaled + center - 350L) rLo2++
+                    var j = rLo2
+                    while (j < rStarts.size && rStarts[j] <= scaled + center + 350L) {
+                        diffs += (rStarts[j] - scaled)
+                        j++
+                    }
+                }
+                if (diffs.isNotEmpty()) {
+                    diffs.sort()
+                    bestScore = peakVal
+                    bestScale = scale
+                    bestLabel = label
+                    bestOffsetMs = diffs[diffs.size / 2]
+                }
+            }
+        }
+
+        val minConsensus = kotlin.math.ceil(tStarts.size * 0.22).toInt().coerceAtLeast(6)
+        if (bestScore < minConsensus) return null
+        val scaleChanged = abs(bestScale - 1.0) > 0.005
+        val offsetChanged = abs(bestOffsetMs) >= 350L
+        if (!scaleChanged && !offsetChanged) return null
+
+        val note = when {
+            scaleChanged && offsetChanged -> "Auto-synced $bestLabel, ${"%+.1f".format(Locale.US, bestOffsetMs / 1000.0)}s"
+            scaleChanged -> "Auto-synced $bestLabel"
+            else -> "Auto-synced ${"%+.1f".format(Locale.US, bestOffsetMs / 1000.0)}s"
+        }
+        return Triple(bestScale, bestOffsetMs, note)
+    }
+
+    private fun applyScaleAndOffset(text: String, isVtt: Boolean, scale: Double, offsetMs: Long): String {
+        return buildString(text.length + 64) {
+            for (line in text.lines()) {
+                val arrow = line.indexOf("-->")
+                if (arrow > 0) {
+                    val left = line.substring(0, arrow)
+                    val rightAll = line.substring(arrow + 3).trimStart()
+                    val splitIdx = rightAll.indexOfFirst { it.isWhitespace() }
+                    val rightTs = if (splitIdx >= 0) rightAll.substring(0, splitIdx) else rightAll
+                    val rightRest = if (splitIdx >= 0) rightAll.substring(splitIdx).trim() else ""
+                    val start = parseSrtTimestampMs(left)
+                    val end = parseSrtTimestampMs(rightTs)
+                    if (start != null && end != null) {
+                        val ns = ((start * scale).roundToLong() + offsetMs).coerceAtLeast(0L)
+                        val ne = ((end * scale).roundToLong() + offsetMs).coerceAtLeast(ns + 200L)
+                        append(if (isVtt) formatVttTime(ns) else formatSrtTime(ns))
+                        append(" --> ")
+                        append(if (isVtt) formatVttTime(ne) else formatSrtTime(ne))
+                        if (rightRest.isNotEmpty()) append(' ').append(rightRest)
+                        append('\n')
+                        continue
+                    }
+                }
+                append(line).append('\n')
+            }
+        }
+    }
+
     fun pickBestVerified(
         cacheDir: File,
         candidates: List<Subtitle>,
@@ -331,30 +537,51 @@ object SmartSubtitlePicker {
         videoDurationMs: Long,
         videoFps: Double? = null,
         skipUrls: Set<String> = emptySet(),
+        referenceUrl: String? = null,
     ): PickedSubtitle? {
         val rankedAll = rankCandidates(candidates, releaseText, videoId, videoFps)
         val filtered = rankedAll.filterNot { it.url in skipUrls }.ifEmpty { rankedAll }
         val outDir = File(cacheDir, "verified_subs").apply { mkdirs() }
 
-        for (candidate in filtered.take(6)) {
-            val bytes = runCatching {
-                if (candidate.url.startsWith("file://")) {
-                    File(Uri.parse(candidate.url).path ?: continue).readBytes()
-                } else {
-                    val conn = java.net.URL(candidate.url).openConnection() as java.net.HttpURLConnection
-                    conn.connectTimeout = 5_000
-                    conn.readTimeout = 6_000
-                    conn.instanceFollowRedirects = true
-                    conn.setRequestProperty("User-Agent", "Alder/1.0")
-                    if (conn.responseCode !in 200..299) {
-                        conn.disconnect()
-                        return@runCatching null
-                    }
-                    conn.inputStream.use { it.readBytes() }.also { conn.disconnect() }
+        fun downloadBytes(u: String): ByteArray? = runCatching {
+            if (u.startsWith("file://")) {
+                File(Uri.parse(u).path ?: return@runCatching null).readBytes()
+            } else {
+                val conn = java.net.URL(u).openConnection() as java.net.HttpURLConnection
+                conn.connectTimeout = 5_000
+                conn.readTimeout = 6_000
+                conn.instanceFollowRedirects = true
+                conn.setRequestProperty("User-Agent", "Alder/1.0")
+                if (conn.responseCode !in 200..299) {
+                    conn.disconnect()
+                    return@runCatching null
                 }
-            }.getOrNull() ?: continue
+                conn.inputStream.use { it.readBytes() }.also { conn.disconnect() }
+            }
+        }.getOrNull()
 
-            val verified = verifyAndPrepare(bytes, videoDurationMs, videoFps, candidate.fpsMilli).getOrNull() ?: continue
+        var refTextCache: String? = null
+
+        for (candidate in filtered.take(6)) {
+            val bytes = downloadBytes(candidate.url) ?: continue
+            var verified = verifyAndPrepare(bytes, videoDurationMs, videoFps, candidate.fpsMilli).getOrNull() ?: continue
+            if ((verified.ext == "srt" || verified.ext == "vtt") && verified.resyncNote == null &&
+                !referenceUrl.isNullOrBlank() && referenceUrl != candidate.url && !candidate.matchType.equals("h", true)
+            ) {
+                if (refTextCache == null) {
+                    refTextCache = downloadBytes(referenceUrl)?.let { SmiConverter.decodeBytes(it) }
+                }
+                if (refTextCache != null) {
+                    val synced = autoSyncAgainstReference(verified.content, refTextCache!!)
+                    if (synced != null) {
+                        val (scale, offsetMs, note) = synced
+                        verified = verified.copy(
+                            content = applyScaleAndOffset(verified.content, verified.ext == "vtt", scale, offsetMs),
+                            resyncNote = note,
+                        )
+                    }
+                }
+            }
             val outFile = File(outDir, "sub_${candidate.url.hashCode().toUInt()}.${verified.ext}")
             outFile.writeText(verified.content, Charsets.UTF_8)
             val localSub = candidate.copy(url = Uri.fromFile(outFile).toString())

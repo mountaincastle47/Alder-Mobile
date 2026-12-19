@@ -60,4 +60,28 @@ class SmartSubtitlePickerTest {
         assertEquals("Auto-synced 25→23.976fps", res.resyncNote)
         assertTrue(res.content.contains("00:10:25,6"))
     }
+
+    @Test
+    fun computesOpenSubtitlesHashAndCrossCorrelatesDrift() {
+        val head = ByteArray(65_536) { 0x01 }
+        val tail = ByteArray(65_536) { 0x02 }
+        val h = SmartSubtitlePicker.computeHashFromChunks(1_048_576L, head, tail)
+        assertEquals(16, h.length)
+
+        val refSrt = (1..20).joinToString("\n\n") { i ->
+            val s = i * 25_000L
+            val e = s + 2_000L
+            "$i\n00:${"%02d".format(s / 60_000)}:${"%02d".format((s % 60_000) / 1000)},${"%03d".format(s % 1000)} --> 00:${"%02d".format(e / 60_000)}:${"%02d".format((e % 60_000) / 1000)},${"%03d".format(e % 1000)}\nRef $i"
+        }
+        val targetSrt = (1..20).joinToString("\n\n") { i ->
+            val refS = i * 25_000L
+            val s = ((refS - 3_500L) * (23.976 / 25.0)).toLong()
+            val e = s + 2_000L
+            "$i\n00:${"%02d".format(s / 60_000)}:${"%02d".format((s % 60_000) / 1000)},${"%03d".format(s % 1000)} --> 00:${"%02d".format(e / 60_000)}:${"%02d".format((e % 60_000) / 1000)},${"%03d".format(e % 1000)}\nTarget $i"
+        }
+        val synced = SmartSubtitlePicker.autoSyncAgainstReference(targetSrt, refSrt)
+        assertTrue(synced != null)
+        assertTrue(kotlin.math.abs(synced!!.first - (25.0 / 23.976)) < 0.002)
+        assertTrue(kotlin.math.abs(synced.second - 3_500L) <= 200L)
+    }
 }

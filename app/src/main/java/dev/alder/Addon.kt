@@ -203,8 +203,15 @@ class Addon(val descriptor: JSONObject) {
      * Subtitle files for one video (OpenSubtitles and co. through Stremio's `subtitles` resource). The [stream]'s size
      * and file name, when known, go along as Stremio's extras so the addon puts files made for that release first.
      */
-    fun subtitles(type: String, videoId: String, stream: Stream? = null): List<Subtitle> {
-        val extras = subtitleExtras(stream?.filename, stream?.size ?: 0L)
+    fun subtitles(
+        type: String,
+        videoId: String,
+        stream: Stream? = null,
+        videoHash: String? = null,
+        videoSize: Long = 0L,
+    ): List<Subtitle> {
+        val effectiveSize = if (videoSize > 0L) videoSize else (stream?.size ?: 0L)
+        val extras = subtitleExtras(stream?.filename, effectiveSize, videoHash)
         val path = url(arrayOf("subtitles", type, videoId))
         fun fetchAt(requestUrl: String): List<Subtitle> =
             JSONObject(Http.get(requestUrl, false)).optJSONArray("subtitles").objects().mapNotNull { s ->
@@ -411,7 +418,8 @@ internal fun hasEpisodes(type: String, videos: List<Video>?) = when {
  * Stremio's subtitle extras, "videoSize=1234&filename=Show.S01E02.mkv", or "" when neither is known (a size of 0 is
  * unknown). Encoded like a URL path part, so a space is %20, not +.
  */
-internal fun subtitleExtras(filename: String?, size: Long): String = listOfNotNull(
+internal fun subtitleExtras(filename: String?, size: Long, videoHash: String? = null): String = listOfNotNull(
+    "videoHash=$videoHash".takeIf { !videoHash.isNullOrBlank() },
     "videoSize=$size".takeIf { size > 0 },
     filename?.takeIf { it.isNotBlank() }?.let { "filename=" + java.net.URLEncoder.encode(it, "UTF-8").replace("+", "%20") },
 ).joinToString("&")
