@@ -206,10 +206,14 @@ class Addon(val descriptor: JSONObject) {
     fun subtitles(type: String, videoId: String, stream: Stream? = null): List<Subtitle> {
         val extras = subtitleExtras(stream?.filename, stream?.size ?: 0L)
         val path = url(arrayOf("subtitles", type, videoId))
-        val request = if (extras.isEmpty()) path else path.removeSuffix(".json") + "/" + extras + ".json"
-        return JSONObject(Http.get(request, false)).optJSONArray("subtitles").objects().mapNotNull { s ->
-            Subtitle(s.text("url") ?: return@mapNotNull null, s.text("lang") ?: "und", name)
-        }
+        fun fetchAt(requestUrl: String): List<Subtitle> =
+            JSONObject(Http.get(requestUrl, false)).optJSONArray("subtitles").objects().mapNotNull { s ->
+                Subtitle(s.text("url") ?: return@mapNotNull null, s.text("lang") ?: "und", name)
+            }
+        if (extras.isEmpty()) return fetchAt(path)
+        val withExtras = path.removeSuffix(".json") + "/" + extras + ".json"
+        val primary = runCatching { fetchAt(withExtras) }.getOrNull()
+        return if (!primary.isNullOrEmpty()) primary else fetchAt(path)
     }
 
     // Ids such as "tt0903747:1:2" keep their colons, like Stremio's own requests.
@@ -411,6 +415,7 @@ class Stream(
     val title: String, val description: String, val url: String, val headers: Map<String, String>,
     val size: Long, val filename: String?, val bingeGroup: String?,
     val torrent: TorrentSource? = null,
+    val subtitles: List<Subtitle> = emptyList(),
 ) {
     /**
      * False for addon "actions" dressed up as streams, such as MyTrakt's "Mark Watched" (a 27 KB placeholder file).
@@ -534,6 +539,9 @@ class Stream(
             if (url == null && torrent == null) return null
             val hints = json.optJSONObject("behaviorHints")
             val headers = hints?.optJSONObject("proxyHeaders")?.optJSONObject("request")
+            val inlineSubs = json.optJSONArray("subtitles").objects().mapNotNull { s ->
+                Subtitle(s.text("url") ?: return@mapNotNull null, s.text("lang") ?: "und", "Stream")
+            }
             return Stream(
                 json.text("name") ?: "",
                 json.text("description") ?: json.text("title") ?: "",
@@ -544,6 +552,7 @@ class Stream(
                 hints?.text("filename"),
                 hints?.text("bingeGroup"),
                 torrent,
+                inlineSubs,
             )
         }
 

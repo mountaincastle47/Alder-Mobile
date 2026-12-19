@@ -263,4 +263,6 @@
     <string name="settings_send_crash">Send last crash report</string>
     <string name="settings_crash_sent">Crash report sent</string>
     <string name="settings_crash_failed">Could not send crash report</string>
+    <string name="player_load_subtitle_file">Load Subtitle File (.srt / .vtt / .ass / .smi)</string>
+    <string name="player_load_subtitle_failed">Could not load subtitle file</string>
 </resources>

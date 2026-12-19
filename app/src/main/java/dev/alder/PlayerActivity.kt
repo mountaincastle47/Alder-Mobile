@@ -183,6 +183,48 @@ class PlayerActivity : AppCompatActivity() {
     private var currentTracksState by mutableStateOf(Tracks.EMPTY)
     private var currentMediaSourceFactory: DefaultMediaSourceFactory? = null
 
+    private val subtitleFileLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@registerForActivityResult
+        Screen.pool.execute {
+            val loadedSub = runCatching {
+                val displayName = contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                } ?: uri.lastPathSegment ?: "subtitle.srt"
+                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching null
+                val outDir = java.io.File(cacheDir, "local_subs").apply { mkdirs() }
+                val lower = displayName.lowercase(java.util.Locale.ROOT)
+                val looksLikeSmi = lower.endsWith(".smi") || lower.endsWith(".sami")
+                val outFile = if (looksLikeSmi) {
+                    val srt = SmiConverter.toSrt(SmiConverter.decodeBytes(bytes))
+                    if (srt.isBlank()) return@runCatching null
+                    java.io.File(outDir, "local_sub.srt").apply { writeText(srt, Charsets.UTF_8) }
+                } else {
+                    val safeName = displayName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                    java.io.File(outDir, safeName).apply { writeBytes(bytes) }
+                }
+                Subtitle(Uri.fromFile(outFile).toString(), "und", displayName)
+            }.getOrNull()
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                if (loadedSub == null) {
+                    Toast.makeText(this, getString(R.string.player_load_subtitle_failed), Toast.LENGTH_SHORT).show()
+                } else {
+                    if (addonSubtitlesState.none { it.url == loadedSub.url }) {
+                        addonSubtitlesState = listOf(loadedSub) + addonSubtitlesState
+                    }
+                    selectedAddonSubtitleState = loadedSub
+                    trackSelector.parameters = trackSelector.buildUponParameters()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                        .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                        .build()
+                    openedSource?.let { opened ->
+                        applyMediaItem(opened, currentStream, player.currentPosition, player.playWhenReady, addonSub = loadedSub)
+                    }
+                }
+            }
+        }
+    }
+
     private val externalPlayerLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         val (pos, dur) = ExternalPlayer.result(res.data)
         val key = authKey
@@ -500,12 +542,35 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun fetchAddonSubtitles(stream: Stream) {
         val key = authKey ?: return
+        val wantSub = Settings.subtitleLanguage(this)
         Screen.pool.execute {
-            val subs = runCatching {
-                Stremio.addons(key)
-                    .filter { it.serves("subtitles", type, videoId) }
-                    .flatMap { addon -> runCatching { addon.subtitles(type, videoId, stream) }.getOrDefault(emptyList()) }
+            val subAddons = runCatching {
+                Stremio.addons(key).filter { it.serves("subtitles", type, videoId) }
             }.getOrDefault(emptyList())
+            val completion = java.util.concurrent.ExecutorCompletionService<List<Subtitle>>(Screen.pool)
+            val futures = subAddons.map { addon ->
+                completion.submit {
+                    runCatching { addon.subtitles(type, videoId, stream) }.getOrDefault(emptyList())
+                }
+            }
+            val collected = mutableListOf<Subtitle>()
+            collected += stream.subtitles
+            val deadline = System.currentTimeMillis() + 12_000L
+            repeat(futures.size) {
+                val rem = (deadline - System.currentTimeMillis()).coerceAtLeast(0L)
+                val done = completion.poll(rem, java.util.concurrent.TimeUnit.MILLISECONDS) ?: return@repeat
+                collected += runCatching { done.get() }.getOrDefault(emptyList())
+            }
+            futures.forEach { it.cancel(true) }
+            val subs = collected
+                .distinctBy { it.url }
+                .sortedWith(
+                    compareBy<Subtitle>(
+                        { Languages.match(it.lang, wantSub) == 0 },
+                        { Languages.match(it.lang, "en") == 0 },
+                        { Languages.name(it.lang) },
+                    ),
+                )
             runOnUiThread {
                 if (!isDestroyed) addonSubtitlesState = subs
             }
@@ -1345,6 +1410,9 @@ class PlayerActivity : AppCompatActivity() {
                         applyMediaItem(opened, currentStream, player.currentPosition, player.playWhenReady, addonSub = sub)
                     }
                 },
+                onPickSubtitleFile = {
+                    subtitleFileLauncher.launch(arrayOf("*/*"))
+                },
                 onSelectSpeed = { speed ->
                     playbackSpeed = speed
                     player.setPlaybackSpeed(speed)
@@ -1373,6 +1441,7 @@ private fun TracksAndSpeedSheet(
     onSelectAudio: (Tracks.Group) -> Unit,
     onSelectText: (Tracks.Group?) -> Unit,
     onSelectAddonSubtitle: (Subtitle) -> Unit,
+    onPickSubtitleFile: () -> Unit,
     onSelectSpeed: (Float) -> Unit,
     onToggleDialogue: (Boolean) -> Unit,
     onDismiss: () -> Unit,
@@ -1464,30 +1533,39 @@ private fun TracksAndSpeedSheet(
                         onClick = { onSelectAddonSubtitle(sub) },
                     )
                 }
-                item {
-                    Spacer(Modifier.height(8.dp))
-                    Text("Subtitle Position", style = MaterialTheme.typography.labelLarge, color = AlderColors.TextSecondary)
-                    Spacer(Modifier.height(6.dp))
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(
-                            listOf(
-                                4 to "Bottom",
-                                12 to "Default",
-                                22 to "Raised",
-                                45 to "Middle",
-                                78 to "Top",
-                            )
-                        ) { (pct, label) ->
-                            FilterChip(
-                                selected = subPositionPct == pct,
-                                onClick = { onSelectSubPosition(pct) },
-                                label = { Text(label) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = AlderColors.Tungsten,
-                                    selectedLabelColor = AlderColors.Base,
-                                ),
-                            )
-                        }
+            }
+            item {
+                Spacer(Modifier.height(6.dp))
+                androidx.compose.material3.OutlinedButton(
+                    onClick = onPickSubtitleFile,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(R.string.player_load_subtitle_file))
+                }
+            }
+            item {
+                Spacer(Modifier.height(8.dp))
+                Text("Subtitle Position", style = MaterialTheme.typography.labelLarge, color = AlderColors.TextSecondary)
+                Spacer(Modifier.height(6.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(
+                        listOf(
+                            4 to "Bottom",
+                            12 to "Default",
+                            22 to "Raised",
+                            45 to "Middle",
+                            78 to "Top",
+                        )
+                    ) { (pct, label) ->
+                        FilterChip(
+                            selected = subPositionPct == pct,
+                            onClick = { onSelectSubPosition(pct) },
+                            label = { Text(label) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = AlderColors.Tungsten,
+                                selectedLabelColor = AlderColors.Base,
+                            ),
+                        )
                     }
                 }
             }
