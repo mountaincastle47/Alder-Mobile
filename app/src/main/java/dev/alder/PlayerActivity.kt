@@ -180,6 +180,10 @@ class PlayerActivity : AppCompatActivity() {
     private var timelineMarkersState by mutableStateOf<List<Marker>>(emptyList())
     private var addonSubtitlesState by mutableStateOf<List<Subtitle>>(emptyList())
     private var selectedAddonSubtitleState by mutableStateOf<Subtitle?>(null)
+    private var selectedSubLangCodeState by mutableStateOf<String?>(null)
+    private var subPickerStatusState by mutableStateOf("")
+    private var subPickerBusyState by mutableStateOf(false)
+    private var triedSubUrlsState by mutableStateOf<Set<String>>(emptySet())
     private var currentTracksState by mutableStateOf(Tracks.EMPTY)
     private var currentMediaSourceFactory: DefaultMediaSourceFactory? = null
 
@@ -537,6 +541,48 @@ class PlayerActivity : AppCompatActivity() {
             pendingPlayOnResume = false
             player.playWhenReady = playWhenReady
             if (playWhenReady) player.play()
+        }
+    }
+
+    private fun pickBestSubtitleForLanguage(
+        group: SmartSubtitlePicker.LanguageGroup,
+        skipUrls: Set<String> = emptySet(),
+    ) {
+        selectedSubLangCodeState = group.code
+        subPickerBusyState = true
+        subPickerStatusState = getString(R.string.player_sub_verifying)
+        val releaseText = listOfNotNull(currentStream?.filename, currentStream?.title, titleName).joinToString(" ")
+        val videoDurationMs = durationState
+        val videoFps = player.videoFormat?.frameRate?.takeIf { it > 1f }?.toDouble()
+        Screen.pool.execute {
+            val picked = SmartSubtitlePicker.pickBestVerified(
+                cacheDir = cacheDir,
+                candidates = group.candidates,
+                releaseText = releaseText,
+                videoId = videoId,
+                videoDurationMs = videoDurationMs,
+                videoFps = videoFps,
+                skipUrls = skipUrls,
+            )
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                subPickerBusyState = false
+                if (picked == null) {
+                    subPickerStatusState = getString(R.string.player_sub_none_verified)
+                } else {
+                    triedSubUrlsState = skipUrls + picked.sourceUrl
+                    val syncTag = picked.resyncNote?.let { " · $it" }.orEmpty()
+                    subPickerStatusState = "${group.name} · ${picked.subtitle.addon} (${picked.cueCount})$syncTag"
+                    selectedAddonSubtitleState = picked.subtitle
+                    trackSelector.parameters = trackSelector.buildUponParameters()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                        .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                        .build()
+                    openedSource?.let { opened ->
+                        applyMediaItem(opened, currentStream, player.currentPosition, player.playWhenReady, addonSub = picked.subtitle)
+                    }
+                }
+            }
         }
     }
 
@@ -1369,6 +1415,10 @@ class PlayerActivity : AppCompatActivity() {
                 tracks = currentTracksState,
                 addonSubtitles = addonSubtitlesState,
                 selectedAddonSubtitle = selectedAddonSubtitleState,
+                preferredSubLang = Settings.subtitleLanguage(context),
+                selectedSubLangCode = selectedSubLangCodeState,
+                subPickerStatus = subPickerStatusState,
+                subPickerBusy = subPickerBusyState,
                 playbackSpeed = playbackSpeed,
                 clearDialogue = clearDialogue,
                 subPositionPct = subPositionPct,
@@ -1410,6 +1460,13 @@ class PlayerActivity : AppCompatActivity() {
                         applyMediaItem(opened, currentStream, player.currentPosition, player.playWhenReady, addonSub = sub)
                     }
                 },
+                onPickLanguageSubtitle = { grp ->
+                    triedSubUrlsState = emptySet()
+                    pickBestSubtitleForLanguage(grp, emptySet())
+                },
+                onTryNextLanguageSubtitle = { grp ->
+                    pickBestSubtitleForLanguage(grp, triedSubUrlsState)
+                },
                 onPickSubtitleFile = {
                     subtitleFileLauncher.launch(arrayOf("*/*"))
                 },
@@ -1434,6 +1491,10 @@ private fun TracksAndSpeedSheet(
     tracks: Tracks,
     addonSubtitles: List<Subtitle>,
     selectedAddonSubtitle: Subtitle?,
+    preferredSubLang: String?,
+    selectedSubLangCode: String?,
+    subPickerStatus: String,
+    subPickerBusy: Boolean,
     playbackSpeed: Float,
     clearDialogue: Boolean,
     subPositionPct: Int,
@@ -1441,6 +1502,8 @@ private fun TracksAndSpeedSheet(
     onSelectAudio: (Tracks.Group) -> Unit,
     onSelectText: (Tracks.Group?) -> Unit,
     onSelectAddonSubtitle: (Subtitle) -> Unit,
+    onPickLanguageSubtitle: (SmartSubtitlePicker.LanguageGroup) -> Unit,
+    onTryNextLanguageSubtitle: (SmartSubtitlePicker.LanguageGroup) -> Unit,
     onPickSubtitleFile: () -> Unit,
     onSelectSpeed: (Float) -> Unit,
     onToggleDialogue: (Boolean) -> Unit,
@@ -1448,6 +1511,15 @@ private fun TracksAndSpeedSheet(
 ) {
     val audioGroups = remember(tracks) { tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO } }
     val textGroups = remember(tracks) { tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT } }
+    val langGroups = remember(addonSubtitles, preferredSubLang) {
+        SmartSubtitlePicker.groupByLanguage(addonSubtitles, preferredSubLang)
+    }
+    var subLangQuery by remember { mutableStateOf("") }
+    val filteredLangGroups = remember(langGroups, subLangQuery) {
+        val q = subLangQuery.trim().lowercase(java.util.Locale.US)
+        if (q.isEmpty()) langGroups
+        else langGroups.filter { it.name.lowercase(java.util.Locale.US).contains(q) || it.code.lowercase(java.util.Locale.US).contains(q) }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1520,17 +1592,44 @@ private fun TracksAndSpeedSheet(
                 ).distinct().joinToString(" · ").ifEmpty { stringResource(R.string.player_subtitles) }
                 TrackOptionRow(label = label, selected = selectedAddonSubtitle == null && g.isSelected, onClick = { onSelectText(g) })
             }
-            if (addonSubtitles.isNotEmpty()) {
+            if (langGroups.isNotEmpty()) {
                 item {
                     Spacer(Modifier.height(8.dp))
                     Text(stringResource(R.string.player_addon_subtitles), style = MaterialTheme.typography.labelLarge, color = AlderColors.TextSecondary)
+                    Spacer(Modifier.height(6.dp))
+                    androidx.compose.material3.OutlinedTextField(
+                        value = subLangQuery,
+                        onValueChange = { subLangQuery = it },
+                        placeholder = { Text(stringResource(R.string.player_sub_lang_filter)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (subPickerStatus.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                subPickerStatus,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = AlderColors.Tungsten,
+                                modifier = Modifier.weight(1f),
+                            )
+                            val activeGroup = langGroups.firstOrNull { it.code == selectedSubLangCode }
+                            if (activeGroup != null && !subPickerBusy) {
+                                TextButton(onClick = { onTryNextLanguageSubtitle(activeGroup) }) {
+                                    Text(stringResource(R.string.player_sub_try_next))
+                                }
+                            }
+                        }
+                    }
                 }
-                items(addonSubtitles) { sub ->
-                    val label = listOf(sub.language, sub.addon).filter { it.isNotBlank() }.joinToString(" · ")
+                items(filteredLangGroups) { grp ->
                     TrackOptionRow(
-                        label = label,
-                        selected = selectedAddonSubtitle?.url == sub.url,
-                        onClick = { onSelectAddonSubtitle(sub) },
+                        label = "${grp.name} (${grp.count})",
+                        selected = selectedSubLangCode == grp.code,
+                        onClick = { if (!subPickerBusy) onPickLanguageSubtitle(grp) },
                     )
                 }
             }

@@ -208,7 +208,13 @@ class Addon(val descriptor: JSONObject) {
         val path = url(arrayOf("subtitles", type, videoId))
         fun fetchAt(requestUrl: String): List<Subtitle> =
             JSONObject(Http.get(requestUrl, false)).optJSONArray("subtitles").objects().mapNotNull { s ->
-                Subtitle(s.text("url") ?: return@mapNotNull null, s.text("lang") ?: "und", name)
+                val url = s.text("url") ?: return@mapNotNull null
+                val lang = s.text("lang") ?: "und"
+                val rel = s.text("subtitleFileName") ?: s.text("movieReleaseName")
+                val grp = s.text("releaseGroup")
+                val fpsMilli = s.optInt("fpsMilli", 0).takeIf { it > 0 }
+                val matchType = s.text("m")
+                Subtitle(url, lang, name, rel, grp, fpsMilli, matchType)
             }
         if (extras.isEmpty()) return fetchAt(path)
         val withExtras = path.removeSuffix(".json") + "/" + extras + ".json"
@@ -308,7 +314,15 @@ class Meta(json: JSONObject) {
 }
 
 /** [lang] is what the addon sends: ISO 639-2 ("eng") from OpenSubtitles, sometimes a two-letter code. */
-data class Subtitle(val url: String, val lang: String, val addon: String) {
+data class Subtitle(
+    val url: String,
+    val lang: String,
+    val addon: String,
+    val releaseName: String? = null,
+    val releaseGroup: String? = null,
+    val fpsMilli: Int? = null,
+    val matchType: String? = null,
+) {
     val language: String get() = Languages.name(lang)
     val mimeType: String get() = url.substringBefore('?').lowercase().let {
         when {

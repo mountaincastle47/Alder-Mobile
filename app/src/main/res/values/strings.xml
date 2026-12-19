@@ -265,4 +265,8 @@
     <string name="settings_crash_failed">Could not send crash report</string>
     <string name="player_load_subtitle_file">Load Subtitle File (.srt / .vtt / .ass / .smi)</string>
     <string name="player_load_subtitle_failed">Could not load subtitle file</string>
+    <string name="player_sub_lang_filter">Filter language…</string>
+    <string name="player_sub_verifying">Verifying best subtitle…</string>
+    <string name="player_sub_try_next">Try Next</string>
+    <string name="player_sub_none_verified">No working subtitle passed verification</string>
 </resources>
