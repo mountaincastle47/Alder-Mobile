@@ -263,4 +263,8 @@
     <string name="player_sub_verifying">최적의 자막 확인 중…</string>
     <string name="player_sub_try_next">다음 자막</string>
     <string name="player_sub_none_verified">사용 가능한 자막을 찾지 못했습니다</string>
+    <string name="settings_auto_switch_buffer">버퍼링 반복 시 자동 스트림 전환</string>
+    <string name="settings_auto_switch_buffer_desc">45초 내 3회 이상 버퍼링 시 다음 스트림으로 전환</string>
+    <string name="player_switching_stream">버퍼링이 심해 다른 스트림으로 전환 중…</string>
+    <string name="player_heavy_buffering">버퍼링이 반복됩니다. 다른 소스를 선택해 보세요.</string>
 </resources>

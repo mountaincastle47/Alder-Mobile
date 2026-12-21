@@ -269,4 +269,8 @@
     <string name="player_sub_verifying">Verifying best subtitle…</string>
     <string name="player_sub_try_next">Try Next</string>
     <string name="player_sub_none_verified">No working subtitle passed verification</string>
+    <string name="settings_auto_switch_buffer">Auto-switch stream on heavy buffering</string>
+    <string name="settings_auto_switch_buffer_desc">Switch to the next stream after 3 rebuffers in 45 seconds</string>
+    <string name="player_switching_stream">Heavy buffering — switching stream…</string>
+    <string name="player_heavy_buffering">Stream is buffering heavily — try another source</string>
 </resources>

@@ -127,6 +127,19 @@ object Settings {
     fun autoSkipOutroMode(c: Context) = prefs(c).getString("autoSkipOutroMode", "verified_only") ?: "verified_only"
     fun setAutoSkipOutroMode(c: Context, value: String) = prefs(c).edit().putString("autoSkipOutroMode", value).apply()
 
+    fun autoSwitchOnBuffer(c: Context): Boolean = prefs(c).getBoolean("autoSwitchOnBuffer", true)
+    fun setAutoSwitchOnBuffer(c: Context, value: Boolean) = prefs(c).edit().putBoolean("autoSwitchOnBuffer", value).apply()
+
+    fun titleSubLang(c: Context, metaId: String): String? =
+        prefs(c).getString(profileKey(c, "titleSubLang_$metaId"), null)?.ifBlank { null }
+
+    fun setTitleSubLang(c: Context, metaId: String, langCode: String?) {
+        val k = profileKey(c, "titleSubLang_$metaId")
+        val ed = prefs(c).edit()
+        if (langCode.isNullOrBlank()) ed.remove(k) else ed.putString(k, langCode)
+        ed.apply()
+    }
+
     fun autoOutroWindowMs(durationMs: Long): Long =
         (durationMs * 0.04).toLong().coerceIn(30_000L, 90_000L)
 

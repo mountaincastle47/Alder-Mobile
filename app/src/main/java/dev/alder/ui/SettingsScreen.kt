@@ -384,6 +384,16 @@ fun SettingsScreen(
                     },
                 )
                 HorizontalDivider(color = AlderColors.Outline)
+                SettingSwitchRow(
+                    title = stringResource(R.string.settings_auto_switch_buffer),
+                    subtitle = stringResource(R.string.settings_auto_switch_buffer_desc),
+                    checked = remember(refreshTick) { Settings.autoSwitchOnBuffer(context) },
+                    onCheckedChange = {
+                        Settings.setAutoSwitchOnBuffer(context, it)
+                        refreshTick++
+                    },
+                )
+                HorizontalDivider(color = AlderColors.Outline)
                 SettingValueRow(
                     title = strVideoPlayer,
                     value = extPlayer?.let { pkg ->

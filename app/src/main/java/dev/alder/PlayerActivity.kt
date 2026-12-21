@@ -184,6 +184,8 @@ class PlayerActivity : AppCompatActivity() {
     private var subPickerStatusState by mutableStateOf("")
     private var subPickerBusyState by mutableStateOf(false)
     private var triedSubUrlsState by mutableStateOf<Set<String>>(emptySet())
+    private var autoAppliedTitleSub = false
+    private val rebufferTimestamps = mutableListOf<Long>()
     private var currentTracksState by mutableStateOf(Tracks.EMPTY)
     private var currentMediaSourceFactory: DefaultMediaSourceFactory? = null
 
@@ -331,6 +333,7 @@ class PlayerActivity : AppCompatActivity() {
         }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
 
         val loadControlBuilder = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(120_000, 300_000, 1_500, 3_000)
         bufferBytesFor(Runtime.getRuntime().maxMemory())?.let { bytes ->
             loadControlBuilder.setTargetBufferBytes(bytes)
         }
@@ -359,6 +362,22 @@ class PlayerActivity : AppCompatActivity() {
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBufferingState = playbackState == Player.STATE_BUFFERING
+                if (playbackState == Player.STATE_BUFFERING && initialReadyHandled && positionState > 2_000L) {
+                    val nowMs = System.currentTimeMillis()
+                    rebufferTimestamps.add(nowMs)
+                    rebufferTimestamps.removeAll { nowMs - it > 45_000L }
+                    if (rebufferTimestamps.size >= 3 && sourceIndex + 1 < sourcesQueue.size) {
+                        rebufferTimestamps.clear()
+                        if (Settings.autoSwitchOnBuffer(this@PlayerActivity)) {
+                            Toast.makeText(this@PlayerActivity, getString(R.string.player_switching_stream), Toast.LENGTH_SHORT).show()
+                            val resumeAt = player.currentPosition.coerceAtLeast(0L)
+                            sourceIndex++
+                            openCurrentSource(resumeAt)
+                        } else {
+                            Toast.makeText(this@PlayerActivity, getString(R.string.player_heavy_buffering), Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
                 if (playbackState == Player.STATE_READY) {
                     val dur = player.duration.coerceAtLeast(0L)
                     durationState = dur
@@ -554,7 +573,14 @@ class PlayerActivity : AppCompatActivity() {
         val releaseText = listOfNotNull(currentStream?.filename, currentStream?.title, titleName).joinToString(" ")
         val videoDurationMs = durationState
         val videoFps = player.videoFormat?.frameRate?.takeIf { it > 1f }?.toDouble()
-        val refSubUrl = addonSubtitlesState.firstOrNull { it.matchType.equals("h", true) }?.url
+        val refSubUrl = SmartSubtitlePicker.pickBestReference(
+            allSubs = addonSubtitlesState,
+            targetUrl = "",
+            releaseText = releaseText,
+            videoId = videoId,
+            videoFps = videoFps,
+        )?.url
+        Settings.setTitleSubLang(this, metaId, group.code)
         Screen.pool.execute {
             val picked = SmartSubtitlePicker.pickBestVerified(
                 cacheDir = cacheDir,
@@ -624,7 +650,20 @@ class PlayerActivity : AppCompatActivity() {
                     ),
                 )
             runOnUiThread {
-                if (!isDestroyed) addonSubtitlesState = subs
+                if (!isDestroyed) {
+                    addonSubtitlesState = subs
+                    if (!autoAppliedTitleSub && selectedAddonSubtitleState == null) {
+                        val remembered = Settings.titleSubLang(this@PlayerActivity, metaId)
+                        if (remembered != null) {
+                            val grp = SmartSubtitlePicker.groupByLanguage(subs, remembered)
+                                .firstOrNull { it.code.equals(remembered, true) }
+                            if (grp != null) {
+                                autoAppliedTitleSub = true
+                                pickBestSubtitleForLanguage(grp, emptySet())
+                            }
+                        }
+                    }
+                }
             }
         }
     }

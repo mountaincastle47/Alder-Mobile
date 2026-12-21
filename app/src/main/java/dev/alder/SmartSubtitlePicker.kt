@@ -165,6 +165,9 @@ object SmartSubtitlePicker {
                 }
             }
             if (listOf("2160p", "1080p", "720p").any { it in subTokens && it in streamTokens }) score += 40
+            val streamIsHd = Regex("\\b(2160p|1080p|720p|bluray|blu-ray|remux|web-dl|webdl|webrip)\\b").containsMatchIn(streamText)
+            val subIsLow = Regex("\\b(dvdscr|dvd-scr|cam|camrip|hdcam|ts|telesync|r5|xvid|divx|tc|screener)\\b").containsMatchIn(subText)
+            if (streamIsHd && subIsLow) score -= 250
             val overlap = subTokens.count { it.length >= 3 && it in streamTokens } * 15
             score += overlap.coerceAtMost(120)
         }
@@ -200,6 +203,27 @@ object SmartSubtitlePicker {
         .mapIndexed { idx, s -> Triple(s, idx, scoreCandidate(s, releaseText, videoId, videoFps)) }
         .sortedWith(compareByDescending<Triple<Subtitle, Int, Int>> { it.third }.thenBy { it.second })
         .map { it.first }
+
+    fun pickBestReference(
+        allSubs: List<Subtitle>,
+        targetUrl: String,
+        releaseText: String?,
+        videoId: String?,
+        videoFps: Double? = null,
+    ): Subtitle? {
+        allSubs.firstOrNull { it.url != targetUrl && it.matchType.equals("h", true) }?.let { return it }
+        var best: Subtitle? = null
+        var bestScore = 119
+        for (s in allSubs) {
+            if (s.url == targetUrl) continue
+            val sc = scoreCandidate(s, releaseText, videoId, videoFps)
+            if (sc > bestScore) {
+                bestScore = sc
+                best = s
+            }
+        }
+        return best
+    }
 
     private fun parseSrtTimestampMs(raw: String): Long? {
         val trimmed = raw.trim()
@@ -413,8 +437,11 @@ object SmartSubtitlePicker {
             if (arrow > 0) {
                 val left = line.substring(0, arrow)
                 val right = line.substring(arrow + 3).trimStart().takeWhile { !it.isWhitespace() }
-                if (parseSrtTimestampMs(right) != null) {
-                    parseSrtTimestampMs(left)?.let { list += it }
+                val end = parseSrtTimestampMs(right)
+                val start = parseSrtTimestampMs(left)
+                if (start != null && end != null) {
+                    list += start
+                    if (end > start + 400L) list += (start + end) / 2L
                 }
             }
         }
@@ -433,7 +460,7 @@ object SmartSubtitlePicker {
             (25.0 / 24.0) to "25→24fps",
             (24.0 / 25.0) to "24→25fps",
         )
-        val maxShift = 45_000L
+        val maxShift = 60_000L
         val binMs = 200L
         val numBins = ((maxShift * 2L) / binMs).toInt() + 1
 
