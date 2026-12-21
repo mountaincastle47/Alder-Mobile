@@ -32,6 +32,7 @@ object SmartSubtitlePicker {
         val cueCount: Int,
         val resyncNote: String?,
         val sourceUrl: String,
+        val content: String = "",
     )
 
     private val isoMap: List<Triple<String, String, Set<String>>> = listOf(
@@ -204,6 +205,11 @@ object SmartSubtitlePicker {
         .sortedWith(compareByDescending<Triple<Subtitle, Int, Int>> { it.third }.thenBy { it.second })
         .map { it.first }
 
+    /**
+     * ONLY returns a guaranteed video-matched reference (`m == "h"` exact OpenSubtitles hash match
+     * or inline `"Stream"` subtitle). Never trusts unverified `m == "i"` IMDb subtitles, which can
+     * belong to a different release cut; runtime live auto-sync handles those accurately instead.
+     */
     fun pickBestReference(
         allSubs: List<Subtitle>,
         targetUrl: String,
@@ -212,17 +218,7 @@ object SmartSubtitlePicker {
         videoFps: Double? = null,
     ): Subtitle? {
         allSubs.firstOrNull { it.url != targetUrl && it.matchType.equals("h", true) }?.let { return it }
-        var best: Subtitle? = null
-        var bestScore = 119
-        for (s in allSubs) {
-            if (s.url == targetUrl) continue
-            val sc = scoreCandidate(s, releaseText, videoId, videoFps)
-            if (sc > bestScore) {
-                bestScore = sc
-                best = s
-            }
-        }
-        return best
+        return allSubs.firstOrNull { it.url != targetUrl && it.addon == "Stream" }
     }
 
     private fun parseSrtTimestampMs(raw: String): Long? {
@@ -430,28 +426,90 @@ object SmartSubtitlePicker {
         }.getOrNull()
     }
 
-    private fun collectCueStartsMs(text: String): LongArray {
-        val list = mutableListOf<Long>()
+    private fun collectCueIntervalsMs(text: String): List<Pair<Long, Long>> {
+        val list = ArrayList<Pair<Long, Long>>()
         for (line in text.lines()) {
             val arrow = line.indexOf("-->")
             if (arrow > 0) {
                 val left = line.substring(0, arrow)
                 val right = line.substring(arrow + 3).trimStart().takeWhile { !it.isWhitespace() }
-                val end = parseSrtTimestampMs(right)
                 val start = parseSrtTimestampMs(left)
-                if (start != null && end != null) {
-                    list += start
-                    if (end > start + 400L) list += (start + end) / 2L
+                val end = parseSrtTimestampMs(right)
+                if (start != null && end != null && end > start + 80L && (end - start) <= 25_000L) {
+                    list += start to end
                 }
             }
         }
-        return list.toLongArray().apply { sort() }
+        list.sortBy { it.first }
+        return list
+    }
+
+    private fun mergeIntervalsMs(intervals: List<Pair<Long, Long>>): Pair<List<Pair<Long, Long>>, Long> {
+        if (intervals.isEmpty()) return emptyList<Pair<Long, Long>>() to 0L
+        val sorted = intervals.sortedBy { it.first }
+        val out = ArrayList<Pair<Long, Long>>(sorted.size)
+        var cs = sorted[0].first
+        var ce = sorted[0].second
+        for (i in 1 until sorted.size) {
+            val (s, e) = sorted[i]
+            if (s <= ce + 20L) {
+                if (e > ce) ce = e
+            } else {
+                out.add(cs to ce)
+                cs = s
+                ce = e
+            }
+        }
+        out.add(cs to ce)
+        var total = 0L
+        for ((s, e) in out) total += (e - s)
+        return out to total
+    }
+
+    private fun speechF1ScoreMs(
+        refMerged: List<Pair<Long, Long>>,
+        refTotal: Long,
+        refStarts: LongArray,
+        targetScaled: List<Pair<Long, Long>>,
+        offsetMs: Long,
+    ): Pair<Double, Double> {
+        if (refMerged.isEmpty() || targetScaled.isEmpty()) return 0.0 to 0.0
+        val shifted = targetScaled.map { (s, e) -> (s + offsetMs) to (e + offsetMs) }
+        val (tMerged, tTotal) = mergeIntervalsMs(shifted)
+
+        var overlap = 0L
+        var i = 0
+        var j = 0
+        while (i < refMerged.size && j < tMerged.size) {
+            val a = refMerged[i]
+            val b = tMerged[j]
+            val s = maxOf(a.first, b.first)
+            val e = minOf(a.second, b.second)
+            if (e > s) overlap += (e - s)
+            if (a.second < b.second) i++ else j++
+        }
+        val f1 = (2.0 * overlap.toDouble()) / ((refTotal + tTotal).toDouble() + 1e-6)
+
+        var startSum = 0.0
+        var rIdx = 0
+        for ((ts, _) in targetScaled) {
+            val s = ts + offsetMs
+            while (rIdx + 1 < refStarts.size && refStarts[rIdx + 1] < s) rIdx++
+            var bestErr = abs(s - refStarts[rIdx])
+            if (rIdx + 1 < refStarts.size) bestErr = minOf(bestErr, abs(s - refStarts[rIdx + 1]))
+            if (bestErr < 450L) startSum += 1.0 - (bestErr.toDouble() / 450.0)
+        }
+        val startMatch = startSum / targetScaled.size.toDouble()
+        return (0.72 * f1 + 0.28 * startMatch) to f1
     }
 
     fun autoSyncAgainstReference(targetText: String, refText: String): Triple<Double, Long, String>? {
-        val tStarts = collectCueStartsMs(targetText)
-        val rStarts = collectCueStartsMs(refText)
-        if (tStarts.size < 10 || rStarts.size < 10) return null
+        val tCues = collectCueIntervalsMs(targetText)
+        val rCues = collectCueIntervalsMs(refText)
+        if (tCues.size < 8 || rCues.size < 8) return null
+        val (rMerged, rTotal) = mergeIntervalsMs(rCues)
+        if (rTotal < 4_000L) return null
+        val rStarts = LongArray(rCues.size) { rCues[it].first }
 
         val scales = listOf(
             1.0 to "",
@@ -460,64 +518,110 @@ object SmartSubtitlePicker {
             (25.0 / 24.0) to "25→24fps",
             (24.0 / 25.0) to "24→25fps",
         )
-        val maxShift = 60_000L
-        val binMs = 200L
+        val maxShift = 180_000L
+        val binMs = 100L
         val numBins = ((maxShift * 2L) / binMs).toInt() + 1
 
-        var bestScore = 0
+        var bestScore = 0.0
+        var bestF1 = 0.0
         var bestScale = 1.0
         var bestLabel = ""
         var bestOffsetMs = 0L
+        var bestScaleSecond = 0.0
 
         for ((scale, label) in scales) {
-            val bins = IntArray(numBins)
+            val tScaled = tCues.map { (s, e) ->
+                val ns = (s * scale).roundToLong()
+                val ne = (e * scale).roundToLong().coerceAtLeast(ns + 100L)
+                ns to ne
+            }
+            val bins = DoubleArray(numBins)
             var rLo = 0
-            for (ts in tStarts) {
-                val scaled = (ts * scale).roundToLong()
-                while (rLo < rStarts.size && rStarts[rLo] < scaled - maxShift) rLo++
+            for ((ts, te) in tScaled) {
+                val tm = (ts + te) / 2L
+                while (rLo < rCues.size && rCues[rLo].first < ts - maxShift - 5_000L) rLo++
                 var j = rLo
-                while (j < rStarts.size && rStarts[j] <= scaled + maxShift) {
-                    val idx = ((rStarts[j] - scaled + maxShift) / binMs).toInt()
-                    if (idx in 0 until numBins) bins[idx]++
+                while (j < rCues.size && rCues[j].first <= ts + maxShift + 5_000L) {
+                    val (rs, re) = rCues[j]
+                    val rm = (rs + re) / 2L
+                    for ((diff, w) in arrayOf((rs - ts) to 2.0, (rm - tm) to 1.5, (re - te) to 1.0)) {
+                        if (abs(diff) <= maxShift) {
+                            val idx = ((diff + maxShift + binMs / 2L) / binMs).toInt()
+                            if (idx in 0 until numBins) bins[idx] += w
+                        }
+                    }
                     j++
                 }
             }
-            var peakIdx = 0
-            var peakVal = 0
+
+            val smooth = DoubleArray(numBins)
+            for (i in 0 until numBins) {
+                var v = bins[i]
+                if (i >= 1) v += 0.75 * bins[i - 1]
+                if (i + 1 < numBins) v += 0.75 * bins[i + 1]
+                if (i >= 2) v += 0.25 * bins[i - 2]
+                if (i + 2 < numBins) v += 0.25 * bins[i + 2]
+                smooth[i] = v
+            }
+
+            val peaks = ArrayList<Pair<Long, Double>>()
             for (i in 1 until (numBins - 1)) {
-                val v = bins[i - 1] + bins[i] + bins[i + 1]
-                if (v > peakVal) {
-                    peakVal = v
-                    peakIdx = i
+                if (smooth[i] > 2.0 && smooth[i] >= smooth[i - 1] && smooth[i] >= smooth[i + 1]) {
+                    peaks.add((i * binMs - maxShift) to smooth[i])
                 }
             }
-            if (peakVal > bestScore) {
-                val center = peakIdx * binMs - maxShift
-                val diffs = mutableListOf<Long>()
-                var rLo2 = 0
-                for (ts in tStarts) {
-                    val scaled = (ts * scale).roundToLong()
-                    while (rLo2 < rStarts.size && rStarts[rLo2] < scaled + center - 350L) rLo2++
-                    var j = rLo2
-                    while (j < rStarts.size && rStarts[j] <= scaled + center + 350L) {
-                        diffs += (rStarts[j] - scaled)
-                        j++
-                    }
+            peaks.sortByDescending { it.second }
+
+            val candidates = ArrayList<Long>(7)
+            for ((d, _) in peaks) {
+                if (candidates.none { abs(it - d) < 1_200L }) {
+                    candidates.add(d)
+                    if (candidates.size >= 6) break
                 }
-                if (diffs.isNotEmpty()) {
-                    diffs.sort()
-                    bestScore = peakVal
-                    bestScale = scale
-                    bestLabel = label
-                    bestOffsetMs = diffs[diffs.size / 2]
+            }
+            if (abs(scale - 1.0) < 1e-6 && candidates.none { abs(it) < 1_200L }) {
+                candidates.add(0L)
+            }
+
+            val evals = ArrayList<Triple<Long, Double, Double>>(candidates.size)
+            for (cand in candidates) {
+                var locSc = -1.0
+                var locF1 = 0.0
+                var locD = cand
+                for (step in -8..8) {
+                    val d = cand + step * 50L
+                    val (sc, f1) = speechF1ScoreMs(rMerged, rTotal, rStarts, tScaled, d)
+                    if (sc > locSc) { locSc = sc; locF1 = f1; locD = d }
                 }
+                val base = locD
+                for (step in -4..4) {
+                    val d = base + step * 10L
+                    val (sc, f1) = speechF1ScoreMs(rMerged, rTotal, rStarts, tScaled, d)
+                    if (sc > locSc) { locSc = sc; locF1 = f1; locD = d }
+                }
+                evals.add(Triple(locD, locSc, locF1))
+            }
+
+            evals.sortByDescending { it.second }
+            val top = evals.firstOrNull() ?: continue
+            val runnerUp = evals.drop(1).firstOrNull { abs(it.first - top.first) >= 1_500L }?.second ?: 0.0
+            if (top.second > bestScore) {
+                bestScore = top.second
+                bestF1 = top.third
+                bestScale = scale
+                bestLabel = label
+                bestOffsetMs = top.first
+                bestScaleSecond = runnerUp
             }
         }
 
-        val minConsensus = kotlin.math.ceil(tStarts.size * 0.22).toInt().coerceAtLeast(6)
-        if (bestScore < minConsensus) return null
+        val ratio = bestScore / maxOf(bestScaleSecond, 0.05)
+        val strong = bestF1 >= 0.70 && bestScore >= 0.72 && ratio >= 1.03
+        val normal = bestF1 >= 0.38 && bestScore >= 0.42 && ratio >= 1.15
+        if (!strong && !normal) return null
+
         val scaleChanged = abs(bestScale - 1.0) > 0.005
-        val offsetChanged = abs(bestOffsetMs) >= 350L
+        val offsetChanged = abs(bestOffsetMs) >= 300L
         if (!scaleChanged && !offsetChanged) return null
 
         val note = when {
@@ -612,7 +716,7 @@ object SmartSubtitlePicker {
             val outFile = File(outDir, "sub_${candidate.url.hashCode().toUInt()}.${verified.ext}")
             outFile.writeText(verified.content, Charsets.UTF_8)
             val localSub = candidate.copy(url = Uri.fromFile(outFile).toString())
-            return PickedSubtitle(localSub, verified.cueCount, verified.resyncNote, candidate.url)
+            return PickedSubtitle(localSub, verified.cueCount, verified.resyncNote, candidate.url, verified.content)
         }
         return null
     }

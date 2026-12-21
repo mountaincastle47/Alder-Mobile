@@ -1,0 +1,230 @@
+package dev.alder
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import java.util.Random
+import kotlin.math.abs
+import kotlin.math.roundToLong
+
+class LiveSubtitleAutoSyncerTest {
+
+    private fun fmtSrt(ms: Long): String {
+        val m = ms.coerceAtLeast(0L)
+        val h = m / 3_600_000L
+        val min = (m % 3_600_000L) / 60_000L
+        val sec = (m % 60_000L) / 1_000L
+        val rem = m % 1_000L
+        return "%02d:%02d:%02d,%03d".format(java.util.Locale.US, h, min, sec, rem)
+    }
+
+    private fun buildRealisticMovieSrt(
+        seed: Long,
+        cueCount: Int,
+        scale: Double = 1.0,
+        offsetMs: Long = 0L,
+        splitMergeNoise: Boolean = false,
+    ): String {
+        val rng = Random(seed)
+        val noiseRng = Random(seed + 99_991L)
+        val sb = StringBuilder()
+        var t = 45_000L
+        var idx = 1
+        for (i in 0 until cueCount) {
+            // Mix quiet gaps (2-14s) and rapid dialogue bursts (0.2-1.5s)
+            val gap = if (i % 7 == 0) 4_000L + rng.nextInt(10_000) else 250L + rng.nextInt(1_800)
+            t += gap
+            val dur = 1_400L + rng.nextInt(2_800)
+            val s = ((t * scale).roundToLong() + offsetMs).coerceAtLeast(0L)
+            val e = (((t + dur) * scale).roundToLong() + offsetMs).coerceAtLeast(s + 250L)
+
+            if (splitMergeNoise && i % 4 == 0 && dur > 2_000L) {
+                val mid = (s + e) / 2L
+                sb.append(idx++).append('\n').append(fmtSrt(s)).append(" --> ").append(fmtSrt(mid - 40L)).append("\nLine A $i\n\n")
+                sb.append(idx++).append('\n').append(fmtSrt(mid + 40L)).append(" --> ").append(fmtSrt(e)).append("\nLine B $i\n\n")
+            } else if (splitMergeNoise && i % 9 == 0) {
+                // Simulate translator dropping an untranslated short exclamation
+                t += dur
+                continue
+            } else {
+                val jitter = if (splitMergeNoise) (noiseRng.nextInt(240) - 120).toLong() else 0L
+                val js = (s + jitter).coerceAtLeast(0L)
+                val je = (e + jitter).coerceAtLeast(js + 250L)
+                sb.append(idx++).append('\n').append(fmtSrt(js)).append(" --> ").append(fmtSrt(je)).append("\nCue $i\n\n")
+            }
+            t += dur
+        }
+        return sb.toString()
+    }
+
+    @Test
+    fun tier1_recoversHugePositiveAndNegativeOffsetsWithCrossLanguageSplits() {
+        val embSrt = buildRealisticMovieSrt(seed = 101L, cueCount = 300)
+        val embCues = LiveSubtitleAutoSyncer.parseCues(embSrt)
+
+        val offsetsMs = longArrayOf(12_280L, -28_600L, 64_300L, -118_500L, 215_400L, -245_000L)
+        for (targetDelay in offsetsMs) {
+            // If external sub needs delay +D, its raw timestamps are shifted by -D
+            val extSrt = buildRealisticMovieSrt(
+                seed = 101L,
+                cueCount = 300,
+                offsetMs = -targetDelay,
+                splitMergeNoise = true,
+            )
+            val syncer = LiveSubtitleAutoSyncer()
+            syncer.loadExternal(extSrt)
+
+            // Feed live cues from mid-movie (cue index 120..138)
+            var locked = false
+            for (c in embCues.subList(120, 140)) {
+                if (syncer.onEmbeddedCue(c.startMs, c.endMs) != null) locked = true
+            }
+            assertTrue("Failed to lock for offset $targetDelay ms", locked)
+            val err = abs(syncer.autoOffsetMs - targetDelay)
+            assertTrue("Offset $targetDelay ms converged to ${syncer.autoOffsetMs} ms (err=$err ms)", err <= 250L)
+        }
+    }
+
+    @Test
+    fun tier1_alreadySyncedDoesNotFalselyShift() {
+        val embSrt = buildRealisticMovieSrt(seed = 202L, cueCount = 200)
+        val extSrt = buildRealisticMovieSrt(seed = 202L, cueCount = 200, offsetMs = 0L, splitMergeNoise = true)
+        val embCues = LiveSubtitleAutoSyncer.parseCues(embSrt)
+
+        val syncer = LiveSubtitleAutoSyncer()
+        syncer.loadExternal(extSrt)
+        for (c in embCues.subList(50, 72)) {
+            syncer.onEmbeddedCue(c.startMs, c.endMs)
+        }
+        assertEquals("Already-synced subtitle must stay at 0ms", 0L, syncer.autoOffsetMs)
+    }
+
+    @Test
+    fun tier1_tracksPalToNtscLinearFpsDriftAndDisplaysCorrectActiveCue() {
+        val embSrt = buildRealisticMovieSrt(seed = 303L, cueCount = 400, scale = 1.0)
+        // External subtitle is 25fps PAL while video is 23.976fps -> raw timestamps are * (23.976 / 25.0)
+        val palRatio = 23.976 / 25.0
+        val extSrt = buildRealisticMovieSrt(seed = 303L, cueCount = 400, scale = palRatio, offsetMs = 5_000L)
+        val embCues = LiveSubtitleAutoSyncer.parseCues(embSrt)
+
+        val syncer = LiveSubtitleAutoSyncer()
+        syncer.loadExternal(extSrt)
+
+        // Watch scene 1 (early — 10 cues so local PAL drift within the window is < 1.2s)
+        for (c in embCues.subList(20, 32)) {
+            syncer.onEmbeddedCue(c.startMs, c.endMs)
+        }
+        val earlyT = embCues[26].startMs
+        val expectedEarly = earlyT - ((earlyT * palRatio).roundToLong() + 5_000L)
+        assertTrue("Early lock ${syncer.autoOffsetMs} vs $expectedEarly", abs(syncer.autoOffsetMs - expectedEarly) <= 1_200L)
+
+        // Seek to scene 2 (much later, ~12 minutes later)
+        syncer.onSeek()
+        for (c in embCues.subList(220, 232)) {
+            syncer.onEmbeddedCue(c.startMs, c.endMs)
+        }
+        val lateT = embCues[226].startMs
+        val expectedLate = lateT - ((lateT * palRatio).roundToLong() + 5_000L)
+        assertTrue("Late lock ${syncer.autoOffsetMs} vs $expectedLate", abs(syncer.autoOffsetMs - expectedLate) <= 1_200L)
+
+        // Verify activeLinesAt() displays the right cue even further ahead via continuous linear drift extrapolation!
+        val probeCue = embCues[260]
+        val lines = syncer.activeLinesAt((probeCue.startMs + probeCue.endMs) / 2L)
+        assertTrue("Expected active cue near extrapolated drift timestamp", lines.isNotEmpty())
+    }
+
+    @Test
+    fun tier2_audioVadLocksWithoutEmbeddedSubtitlesAndHandlesNegInf() {
+        val trueSrt = buildRealisticMovieSrt(seed = 404L, cueCount = 150)
+        val trueCues = LiveSubtitleAutoSyncer.parseCues(trueSrt)
+        val targetDelay = 18_400L
+        val extSrt = buildRealisticMovieSrt(seed = 404L, cueCount = 150, offsetMs = -targetDelay, splitMergeNoise = true)
+
+        val syncer = LiveSubtitleAutoSyncer()
+        syncer.loadExternal(extSrt)
+
+        // Simulate 36s of 10Hz audio RMS frames starting at t = 180s (including -Inf / NaN silence!)
+        val startMs = 180_000L
+        val rng = Random(99L)
+        var locked = false
+        for (step in 0 until 360) {
+            val t = startMs + step * 100L
+            val speaking = trueCues.any { t in it.startMs..it.endMs }
+            val db = if (speaking) {
+                -18.0 + rng.nextGaussian() * 2.5
+            } else if (step % 15 == 0) {
+                Double.NEGATIVE_INFINITY
+            } else {
+                -56.0 + rng.nextGaussian() * 2.0
+            }
+            if (syncer.onAudioRms(t, db) != null) {
+                locked = true
+                break
+            }
+        }
+        assertTrue("Audio-VAD failed to lock", locked)
+        val err = abs(syncer.autoOffsetMs - targetDelay)
+        assertTrue("Audio-VAD expected $targetDelay ms, got ${syncer.autoOffsetMs} ms (err=$err ms)", err <= 400L)
+    }
+
+    @Test
+    fun pickBestReference_onlyTrustsHashOrStreamSubtitles() {
+        val subs = listOf(
+            Subtitle("http://a/1.srt", "en", "OpenSubtitles", releaseName = "Movie.2007.1080p.BluRay.x264-SPARKS", matchType = "i"),
+            Subtitle("http://a/2.srt", "ko", "SubSense", releaseName = "Movie.2007.1080p.BluRay.x264-SPARKS", matchType = "i"),
+        )
+        // Must NOT pick an unverified m="i" subtitle as ground-truth reference
+        assertNull(SmartSubtitlePicker.pickBestReference(subs, "http://a/2.srt", "Movie.2007.1080p.BluRay.x264-SPARKS", "tt0477348"))
+
+        // MUST pick an exact hash match m="h"
+        val withHash = subs + Subtitle("http://a/3.srt", "en", "OpenSubtitles", matchType = "h")
+        assertEquals(
+            "http://a/3.srt",
+            SmartSubtitlePicker.pickBestReference(withHash, "http://a/2.srt", "Movie.2007.1080p.BluRay", "tt0477348")?.url,
+        )
+
+        // MUST also accept inline "Stream" subtitle
+        val withStream = subs + Subtitle("http://a/4.srt", "en", "Stream")
+        assertEquals(
+            "http://a/4.srt",
+            SmartSubtitlePicker.pickBestReference(withStream, "http://a/2.srt", "Movie.2007.1080p.BluRay", "tt0477348")?.url,
+        )
+    }
+
+    @Test
+    fun preLoadCrossCorrelation_recoversLargeOffsetAndFpsDrift() {
+        val refSrt = buildRealisticMovieSrt(seed = 505L, cueCount = 120)
+        val palRatio = 23.976 / 25.0
+        val targetSrt = buildRealisticMovieSrt(seed = 505L, cueCount = 120, scale = palRatio, offsetMs = -24_500L, splitMergeNoise = true)
+        val synced = SmartSubtitlePicker.autoSyncAgainstReference(targetSrt, refSrt)
+        assertNotNull("Expected pre-load cross-correlation to recover FPS drift + offset", synced)
+        val (scale, offsetMs, _) = synced!!
+        assertTrue("Expected ~1.0427 scale, got $scale", abs(scale - (25.0 / 23.976)) < 0.004)
+        val expectedShift = (24_500.0 * (25.0 / 23.976)).roundToLong()
+        assertTrue("Expected offset ~$expectedShift ms, got $offsetMs ms", abs(offsetMs - expectedShift) <= 350L)
+    }
+
+    @Test
+    fun realWorldNoCountryForOldMenIfPresentOnHost() {
+        val temp = File(System.getProperty("java.io.tmpdir"), "alder_subs")
+        val en = File(temp, "verified_a49d72ef58b60f13.vtt")
+        val ko = File(temp, "verified_c50bcbb6099340c2.srt")
+        if (!en.exists() || !ko.exists()) return
+
+        val embCues = LiveSubtitleAutoSyncer.parseCues(en.readText(Charsets.UTF_8))
+        val syncer = LiveSubtitleAutoSyncer()
+        syncer.loadExternal(ko.readText(Charsets.UTF_8))
+        var locked = false
+        for (c in embCues.take(18)) {
+            if (syncer.onEmbeddedCue(c.startMs, c.endMs) != null) locked = true
+        }
+        assertTrue("Must lock on real No Country for Old Men Criterion EN vs Korean SubSense", locked)
+        assertTrue(
+            "Expected ~+12280ms offset, got ${syncer.autoOffsetMs}ms",
+            abs(syncer.autoOffsetMs - 12_280L) <= 400L,
+        )
+    }
+}

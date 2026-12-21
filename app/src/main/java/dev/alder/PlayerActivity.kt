@@ -141,6 +141,12 @@ class PlayerActivity : AppCompatActivity() {
     private lateinit var player: ExoPlayer
     private lateinit var trackSelector: DefaultTrackSelector
     private var dialogueAudioProcessor: DialogueAudioProcessor? = null
+    private var speechVadProcessor: SpeechVadAudioProcessor? = null
+    private val liveAutoSyncer = LiveSubtitleAutoSyncer()
+    @Volatile
+    private var lastKnownPosMs: Long = 0L
+    private var activeEmbCueStartMs: Long = -1L
+    private var activeEmbCueText: String = ""
     private var openedSource: Opened? = null
     private var resolverCancel: Cancellable? = null
     private val checkpoint = PlaybackCheckpoint()
@@ -184,6 +190,8 @@ class PlayerActivity : AppCompatActivity() {
     private var subPickerStatusState by mutableStateOf("")
     private var subPickerBusyState by mutableStateOf(false)
     private var triedSubUrlsState by mutableStateOf<Set<String>>(emptySet())
+    private var externalSubActiveState by mutableStateOf(false)
+    private var externalSubLinesState by mutableStateOf<List<String>>(emptyList())
     private var autoAppliedTitleSub = false
     private val rebufferTimestamps = mutableListOf<Long>()
     private var currentTracksState by mutableStateOf(Tracks.EMPTY)
@@ -200,32 +208,30 @@ class PlayerActivity : AppCompatActivity() {
                 val outDir = java.io.File(cacheDir, "local_subs").apply { mkdirs() }
                 val lower = displayName.lowercase(java.util.Locale.ROOT)
                 val looksLikeSmi = lower.endsWith(".smi") || lower.endsWith(".sami")
+                val textContent = if (looksLikeSmi) {
+                    SmiConverter.toSrt(SmiConverter.decodeBytes(bytes))
+                } else {
+                    SmiConverter.decodeBytes(bytes)
+                }
+                if (textContent.isBlank()) return@runCatching null
                 val outFile = if (looksLikeSmi) {
-                    val srt = SmiConverter.toSrt(SmiConverter.decodeBytes(bytes))
-                    if (srt.isBlank()) return@runCatching null
-                    java.io.File(outDir, "local_sub.srt").apply { writeText(srt, Charsets.UTF_8) }
+                    java.io.File(outDir, "local_sub.srt").apply { writeText(textContent, Charsets.UTF_8) }
                 } else {
                     val safeName = displayName.replace(Regex("[^A-Za-z0-9._-]"), "_")
                     java.io.File(outDir, safeName).apply { writeBytes(bytes) }
                 }
-                Subtitle(Uri.fromFile(outFile).toString(), "und", displayName)
+                Subtitle(Uri.fromFile(outFile).toString(), "und", displayName) to textContent
             }.getOrNull()
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 if (loadedSub == null) {
                     Toast.makeText(this, getString(R.string.player_load_subtitle_failed), Toast.LENGTH_SHORT).show()
                 } else {
-                    if (addonSubtitlesState.none { it.url == loadedSub.url }) {
-                        addonSubtitlesState = listOf(loadedSub) + addonSubtitlesState
+                    val (subObj, subText) = loadedSub
+                    if (addonSubtitlesState.none { it.url == subObj.url }) {
+                        addonSubtitlesState = listOf(subObj) + addonSubtitlesState
                     }
-                    selectedAddonSubtitleState = loadedSub
-                    trackSelector.parameters = trackSelector.buildUponParameters()
-                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                        .clearOverridesOfType(C.TRACK_TYPE_TEXT)
-                        .build()
-                    openedSource?.let { opened ->
-                        applyMediaItem(opened, currentStream, player.currentPosition, player.playWhenReady, addonSub = loadedSub)
-                    }
+                    activateExternalSubtitle(subObj, subText)
                 }
             }
         }
@@ -322,13 +328,29 @@ class PlayerActivity : AppCompatActivity() {
         }
         dialogueAudioProcessor = processor
 
+        val vad = SpeechVadAudioProcessor().apply {
+            onRmsWindow = { db ->
+                liveAutoSyncer.onAudioRms(lastKnownPosMs, db)
+            }
+        }
+        speechVadProcessor = vad
+
+        liveAutoSyncer.onSyncUpdated = { _, status ->
+            runOnUiThread {
+                if (!isDestroyed && status.isNotEmpty()) {
+                    val base = subPickerStatusState.substringBefore(" · Auto-Sync:")
+                    subPickerStatusState = if (base.isNotBlank()) "$base · $status" else status
+                }
+            }
+        }
+
         val renderersFactory = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
                 context: Context,
                 enableFloatOutput: Boolean,
                 enableAudioTrackPlaybackParams: Boolean,
             ): AudioSink = DefaultAudioSink.Builder(context)
-                .setAudioProcessors(arrayOf(processor))
+                .setAudioProcessors(arrayOf(processor, vad))
                 .build()
         }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
 
@@ -408,6 +430,43 @@ class PlayerActivity : AppCompatActivity() {
 
             override fun onTracksChanged(tracks: Tracks) {
                 currentTracksState = tracks
+                if (liveAutoSyncer.hasExternalSub) {
+                    configureAutoSyncAnchor(tracks)
+                }
+            }
+
+            override fun onCues(cueGroup: androidx.media3.common.text.CueGroup) {
+                if (!liveAutoSyncer.hasExternalSub) return
+                val pos = player.currentPosition.coerceAtLeast(0L)
+                val joined = cueGroup.cues.mapNotNull { it.text?.toString()?.trim() }
+                    .filter { it.isNotEmpty() }
+                    .joinToString("\n")
+                if (joined.isNotEmpty()) {
+                    if (activeEmbCueStartMs >= 0L && joined != activeEmbCueText) {
+                        liveAutoSyncer.onEmbeddedCue(activeEmbCueStartMs, pos)
+                        activeEmbCueStartMs = pos
+                        activeEmbCueText = joined
+                    } else if (activeEmbCueStartMs < 0L) {
+                        activeEmbCueStartMs = pos
+                        activeEmbCueText = joined
+                    }
+                } else if (activeEmbCueStartMs >= 0L) {
+                    liveAutoSyncer.onEmbeddedCue(activeEmbCueStartMs, pos)
+                    activeEmbCueStartMs = -1L
+                    activeEmbCueText = ""
+                }
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int,
+            ) {
+                if (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) {
+                    liveAutoSyncer.onSeek()
+                    activeEmbCueStartMs = -1L
+                    activeEmbCueText = ""
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -601,16 +660,64 @@ class PlayerActivity : AppCompatActivity() {
                     triedSubUrlsState = skipUrls + picked.sourceUrl
                     val syncTag = picked.resyncNote?.let { " · $it" }.orEmpty()
                     subPickerStatusState = "${group.name} · ${picked.subtitle.addon} (${picked.cueCount})$syncTag"
-                    selectedAddonSubtitleState = picked.subtitle
-                    trackSelector.parameters = trackSelector.buildUponParameters()
-                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                        .clearOverridesOfType(C.TRACK_TYPE_TEXT)
-                        .build()
-                    openedSource?.let { opened ->
-                        applyMediaItem(opened, currentStream, player.currentPosition, player.playWhenReady, addonSub = picked.subtitle)
-                    }
+                    activateExternalSubtitle(picked.subtitle, picked.content)
                 }
             }
+        }
+    }
+
+    private fun activateExternalSubtitle(sub: Subtitle, content: String) {
+        selectedAddonSubtitleState = sub
+        activeEmbCueStartMs = -1L
+        activeEmbCueText = ""
+        liveAutoSyncer.loadExternal(content)
+        externalSubActiveState = liveAutoSyncer.hasExternalSub
+        if (::player.isInitialized) {
+            externalSubLinesState = liveAutoSyncer.activeLinesAt(player.currentPosition.coerceAtLeast(0L))
+            configureAutoSyncAnchor(player.currentTracks)
+        }
+    }
+
+    private fun deactivateExternalSubtitle() {
+        selectedAddonSubtitleState = null
+        liveAutoSyncer.clear()
+        speechVadProcessor?.enabled = false
+        externalSubActiveState = false
+        externalSubLinesState = emptyList()
+        activeEmbCueStartMs = -1L
+        activeEmbCueText = ""
+    }
+
+    private fun configureAutoSyncAnchor(tracks: Tracks) {
+        if (!liveAutoSyncer.hasExternalSub) {
+            speechVadProcessor?.enabled = false
+            return
+        }
+        val textGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
+        val bestGroup = textGroups.maxByOrNull { grp ->
+            val fmt = grp.getTrackFormat(0)
+            val label = (fmt.label ?: "").lowercase(java.util.Locale.US)
+            val lang = (fmt.language ?: "").lowercase(java.util.Locale.US)
+            val mime = (fmt.sampleMimeType ?: "").lowercase(java.util.Locale.US)
+            var score = 0
+            if (mime.contains("pgs") || mime.contains("vobsub") || mime.contains("dvb")) score -= 500
+            if ((fmt.selectionFlags and C.SELECTION_FLAG_FORCED) != 0 || "forced" in label || "signs" in label) score -= 200
+            if ("sdh" in label || "hearing" in label) score -= 30
+            if ("full" in label) score += 30
+            if (lang == "en" || lang == "eng") score += 50
+            score
+        }
+        val bestMime = bestGroup?.getTrackFormat(0)?.sampleMimeType?.lowercase(java.util.Locale.US) ?: ""
+        val usableTextAnchor = bestGroup != null && !bestMime.contains("pgs") && !bestMime.contains("vobsub") && !bestMime.contains("dvb")
+        if (usableTextAnchor && bestGroup != null) {
+            speechVadProcessor?.enabled = false
+            trackSelector.parameters = trackSelector.buildUponParameters()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                .setOverrideForType(TrackSelectionOverride(bestGroup.mediaTrackGroup, 0))
+                .build()
+        } else {
+            // No embedded text track available -> enable transparent Audio-VAD fallback!
+            speechVadProcessor?.enabled = true
         }
     }
 
@@ -886,15 +993,23 @@ class PlayerActivity : AppCompatActivity() {
             }
         }
 
-        // Poll position while playing
-        LaunchedEffect(isPlayingState, isScrubbing) {
+        // Poll position while playing (150ms when live external subtitle overlay is active, 500ms otherwise)
+        LaunchedEffect(isPlayingState, isScrubbing, externalSubActiveState) {
             while (true) {
                 if (!isScrubbing && ::player.isInitialized) {
-                    positionState = player.currentPosition.coerceAtLeast(0L)
+                    val pos = player.currentPosition.coerceAtLeast(0L)
+                    lastKnownPosMs = pos
+                    positionState = pos
                     val dur = player.duration
                     if (dur > 0) durationState = dur
+                    if (externalSubActiveState) {
+                        val lines = liveAutoSyncer.activeLinesAt(pos)
+                        if (lines != externalSubLinesState) {
+                            externalSubLinesState = lines
+                        }
+                    }
                 }
-                delay(500)
+                delay(if (externalSubActiveState) 150 else 500)
             }
         }
 
@@ -1092,10 +1207,46 @@ class PlayerActivity : AppCompatActivity() {
                 },
                 update = { view ->
                     view.resizeMode = resizeModeFor(pictureFitState)
+                    view.subtitleView?.visibility = if (externalSubActiveState) android.view.View.GONE else android.view.View.VISIBLE
                     view.subtitleView?.setBottomPaddingFraction(subPositionPct / 100f)
                 },
                 modifier = Modifier.fillMaxSize(),
             )
+
+            // Zero-reload live auto-synced external subtitle overlay
+            if (externalSubActiveState) {
+                AndroidView(
+                    factory = { ctx ->
+                        androidx.media3.ui.SubtitleView(ctx).apply {
+                            setApplyEmbeddedStyles(false)
+                            setApplyEmbeddedFontSizes(false)
+                            val color = Settings.subtitleColor(ctx)
+                            val bg = if (Settings.subtitleBackground(ctx)) 0x99000000.toInt() else AndroidColor.TRANSPARENT
+                            setStyle(
+                                CaptionStyleCompat(
+                                    color,
+                                    bg,
+                                    AndroidColor.TRANSPARENT,
+                                    CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
+                                    AndroidColor.BLACK,
+                                    null,
+                                )
+                            )
+                            setFractionalTextSize(0.0533f * (Settings.subtitleSize(ctx) / 100f))
+                            setBottomPaddingFraction(subPositionPct / 100f)
+                        }
+                    },
+                    update = { subView ->
+                        subView.setBottomPaddingFraction(subPositionPct / 100f)
+                        subView.setCues(
+                            externalSubLinesState.map { line ->
+                                androidx.media3.common.text.Cue.Builder().setText(line).build()
+                            }
+                        )
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
 
             // Buffering / Loading
             if (isBufferingState && !inPipModeState && errorMessageState == null) {
@@ -1477,13 +1628,7 @@ class PlayerActivity : AppCompatActivity() {
                         .build()
                 },
                 onSelectText = { group ->
-                    val hadAddonSub = selectedAddonSubtitleState != null
-                    selectedAddonSubtitleState = null
-                    if (hadAddonSub) {
-                        openedSource?.let { opened ->
-                            applyMediaItem(opened, currentStream, player.currentPosition, player.playWhenReady, addonSub = null)
-                        }
-                    }
+                    deactivateExternalSubtitle()
                     if (group == null) {
                         trackSelector.parameters = trackSelector.buildUponParameters()
                             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
@@ -1496,13 +1641,24 @@ class PlayerActivity : AppCompatActivity() {
                     }
                 },
                 onSelectAddonSubtitle = { sub ->
-                    selectedAddonSubtitleState = sub
-                    trackSelector.parameters = trackSelector.buildUponParameters()
-                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                        .clearOverridesOfType(C.TRACK_TYPE_TEXT)
-                        .build()
-                    openedSource?.let { opened ->
-                        applyMediaItem(opened, currentStream, player.currentPosition, player.playWhenReady, addonSub = sub)
+                    Screen.pool.execute {
+                        val content = runCatching {
+                            if (sub.url.startsWith("file://")) {
+                                java.io.File(Uri.parse(sub.url).path ?: return@runCatching null).readText(Charsets.UTF_8)
+                            } else {
+                                val conn = java.net.URL(sub.url).openConnection() as java.net.HttpURLConnection
+                                conn.connectTimeout = 5_000
+                                conn.readTimeout = 6_000
+                                conn.setRequestProperty("User-Agent", "Alder/1.0")
+                                val bytes = conn.inputStream.use { it.readBytes() }.also { conn.disconnect() }
+                                SmartSubtitlePicker.verifyAndPrepare(bytes, durationState).getOrNull()?.content
+                            }
+                        }.getOrNull()
+                        runOnUiThread {
+                            if (!isDestroyed && !content.isNullOrBlank()) {
+                                activateExternalSubtitle(sub, content)
+                            }
+                        }
                     }
                 },
                 onPickLanguageSubtitle = { grp ->
