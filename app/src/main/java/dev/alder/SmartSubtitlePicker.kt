@@ -165,6 +165,46 @@ object SmartSubtitlePicker {
         return if (filtered.isNotEmpty()) filtered else groups
     }
 
+    /**
+     * Pick which addon subtitle language group should auto-load based on per-title memory
+     * and Settings priority order. Returns null when subtitles were explicitly turned off,
+     * or when the currently active embedded track already has equal or higher priority.
+     */
+    fun pickAutoSubtitleGroup(
+        langGroups: List<LanguageGroup>,
+        preferredLangsCsv: String?,
+        rememberedSubLang: String?,
+        activeEmbeddedLang: String?,
+    ): LanguageGroup? {
+        val rem = rememberedSubLang?.trim()?.lowercase(Locale.US).orEmpty()
+        if (rem == "off") return null
+
+        val priority = buildList {
+            if (rem.isNotEmpty()) {
+                val remCode = normalizeLang(rem).first
+                if (remCode != "und") add(remCode)
+            }
+            preferredLangsCsv
+                ?.split(',', ';')
+                ?.map { normalizeLang(it.trim()).first }
+                ?.filter { it.isNotEmpty() && it != "und" }
+                ?.forEach { add(it) }
+        }.distinct()
+        if (priority.isEmpty()) return null
+
+        val embCode = activeEmbeddedLang?.let { normalizeLang(it).first }.orEmpty()
+        val embIdx = if (embCode.isNotEmpty() && embCode != "und") priority.indexOf(embCode) else -1
+        val effectiveEmbRank = if (embIdx >= 0) embIdx else Int.MAX_VALUE
+
+        for (i in priority.indices) {
+            val match = langGroups.firstOrNull { it.code == priority[i] }
+            if (match != null) {
+                return if (i < effectiveEmbRank) match else null
+            }
+        }
+        return null
+    }
+
     fun scoreCandidate(
         sub: Subtitle,
         releaseText: String?,

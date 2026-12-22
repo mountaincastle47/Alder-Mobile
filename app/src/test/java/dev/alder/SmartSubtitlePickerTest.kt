@@ -122,4 +122,19 @@ class SmartSubtitlePickerTest {
             SmartSubtitlePicker.filterGroupsToPreferred(groups, "ja").map { it.code },
         )
     }
+
+    @Test
+    fun picksAutoSubtitleGroupByPriorityEmbeddedRankAndRememberedOverride() {
+        val subs = listOf(
+            Subtitle("https://s/en", "eng", "OS"),
+            Subtitle("https://s/ko", "kor", "OS"),
+            Subtitle("https://s/fr", "fra", "OS"),
+        )
+        val groups = SmartSubtitlePicker.groupByLanguage(subs, "ko,en,fr")
+        assertEquals("ko", SmartSubtitlePicker.pickAutoSubtitleGroup(groups, "ko,en,fr", null, null)?.code)
+        assertEquals("ko", SmartSubtitlePicker.pickAutoSubtitleGroup(groups, "ko,en,fr", null, "eng")?.code)
+        assertEquals(null, SmartSubtitlePicker.pickAutoSubtitleGroup(groups, "ko,en,fr", null, "kor"))
+        assertEquals("fr", SmartSubtitlePicker.pickAutoSubtitleGroup(groups, "ko,en,fr", "fr", "kor")?.code)
+        assertEquals(null, SmartSubtitlePicker.pickAutoSubtitleGroup(groups, "ko,en,fr", "off", null))
+    }
 }

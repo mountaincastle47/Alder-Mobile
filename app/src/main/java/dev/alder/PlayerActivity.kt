@@ -314,16 +314,17 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun setupExoPlayer() {
+        val rememberedSub = Settings.titleSubLang(this@PlayerActivity, metaId)
+        val subsDisabled = rememberedSub == "off" || !Settings.subtitles(this@PlayerActivity)
+        val prefSubList = if (subsDisabled) emptyList() else buildList {
+            if (!rememberedSub.isNullOrBlank()) add(rememberedSub)
+            addAll(Settings.subtitleLanguages(this@PlayerActivity))
+        }.distinct()
         trackSelector = DefaultTrackSelector(this).apply {
             parameters = buildUponParameters()
                 .setPreferredAudioLanguage(Settings.preferredAudio(this@PlayerActivity, metaId))
-                .setPreferredTextLanguages(
-                    *(if (Settings.subtitles(this@PlayerActivity)) {
-                        Settings.subtitleLanguages(this@PlayerActivity).toTypedArray()
-                    } else {
-                        emptyArray()
-                    })
-                )
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, subsDisabled)
+                .setPreferredTextLanguages(*prefSubList.toTypedArray())
                 .build()
         }
 
@@ -632,6 +633,7 @@ class PlayerActivity : AppCompatActivity() {
     private fun pickBestSubtitleForLanguage(
         group: SmartSubtitlePicker.LanguageGroup,
         skipUrls: Set<String> = emptySet(),
+        persistRemember: Boolean = true,
     ) {
         selectedSubLangCodeState = group.code
         subPickerBusyState = true
@@ -646,7 +648,7 @@ class PlayerActivity : AppCompatActivity() {
             videoId = videoId,
             videoFps = videoFps,
         )?.url
-        Settings.setTitleSubLang(this, metaId, group.code)
+        if (persistRemember) Settings.setTitleSubLang(this, metaId, group.code)
         Screen.pool.execute {
             val picked = SmartSubtitlePicker.pickBestVerified(
                 cacheDir = cacheDir,
@@ -766,12 +768,22 @@ class PlayerActivity : AppCompatActivity() {
                     addonSubtitlesState = subs
                     if (!autoAppliedTitleSub && selectedAddonSubtitleState == null) {
                         val remembered = Settings.titleSubLang(this@PlayerActivity, metaId)
-                        if (remembered != null) {
-                            val grp = SmartSubtitlePicker.groupByLanguage(subs, remembered)
-                                .firstOrNull { it.code.equals(remembered, true) }
+                        if (remembered == "off" || !Settings.subtitles(this@PlayerActivity)) {
+                            autoAppliedTitleSub = true
+                        } else {
+                            val activeEmbLang = currentTracksState.groups
+                                .firstOrNull { it.type == C.TRACK_TYPE_TEXT && it.isSelected }
+                                ?.getTrackFormat(0)
+                                ?.language
+                            val grp = SmartSubtitlePicker.pickAutoSubtitleGroup(
+                                langGroups = SmartSubtitlePicker.groupByLanguage(subs, wantSubsCsv),
+                                preferredLangsCsv = wantSubsCsv,
+                                rememberedSubLang = remembered,
+                                activeEmbeddedLang = activeEmbLang,
+                            )
+                            autoAppliedTitleSub = true
                             if (grp != null) {
-                                autoAppliedTitleSub = true
-                                pickBestSubtitleForLanguage(grp, emptySet())
+                                pickBestSubtitleForLanguage(grp, emptySet(), persistRemember = false)
                             }
                         }
                     }
@@ -1635,10 +1647,15 @@ class PlayerActivity : AppCompatActivity() {
                 onSelectText = { group ->
                     deactivateExternalSubtitle()
                     if (group == null) {
+                        Settings.setTitleSubLang(this, metaId, "off")
                         trackSelector.parameters = trackSelector.buildUponParameters()
                             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                             .build()
                     } else {
+                        val code = group.getTrackFormat(0).language
+                            ?.let { SmartSubtitlePicker.normalizeLang(it).first }
+                            ?.takeIf { it != "und" }
+                        if (code != null) Settings.setTitleSubLang(this, metaId, code)
                         trackSelector.parameters = trackSelector.buildUponParameters()
                             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                             .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, 0))
@@ -1646,6 +1663,8 @@ class PlayerActivity : AppCompatActivity() {
                     }
                 },
                 onSelectAddonSubtitle = { sub ->
+                    val subCode = SmartSubtitlePicker.normalizeLang(sub.lang).first.takeIf { it != "und" }
+                    if (subCode != null) Settings.setTitleSubLang(this, metaId, subCode)
                     Screen.pool.execute {
                         val content = runCatching {
                             if (sub.url.startsWith("file://")) {

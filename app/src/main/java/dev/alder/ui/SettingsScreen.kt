@@ -25,6 +25,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.AlertDialog
@@ -32,6 +34,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
@@ -859,7 +862,8 @@ fun SettingsScreen(
             text = {
                 LazyColumn(modifier = Modifier.fillMaxWidth()) {
                     items(orderedCodes) { code ->
-                        val isSelected = code in currentSelected
+                        val selIdx = currentSelected.indexOf(code)
+                        val isSelected = selIdx >= 0
                         val toggle = {
                             val next = if (isSelected) {
                                 if (currentSelected.size <= 1) currentSelected else currentSelected.filterNot { it == code }
@@ -869,20 +873,56 @@ fun SettingsScreen(
                             Settings.setSubtitleLanguages(context, next)
                             refreshTick++
                         }
+                        val move: (Int) -> Unit = { delta ->
+                            val target = selIdx + delta
+                            if (selIdx >= 0 && target in currentSelected.indices) {
+                                val next = currentSelected.toMutableList()
+                                next[selIdx] = next[target].also { next[target] = next[selIdx] }
+                                Settings.setSubtitleLanguages(context, next)
+                                refreshTick++
+                            }
+                        }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable { toggle() }
-                                .padding(vertical = 6.dp),
+                                .padding(vertical = 4.dp),
                         ) {
                             Checkbox(
                                 checked = isSelected,
                                 onCheckedChange = { toggle() },
                                 colors = CheckboxDefaults.colors(checkedColor = AlderColors.Tungsten),
                             )
-                            Spacer(Modifier.width(8.dp))
-                            Text(Languages.name(code), style = MaterialTheme.typography.bodyLarge)
+                            if (isSelected) {
+                                Text(
+                                    "#${selIdx + 1}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = AlderColors.Tungsten,
+                                    modifier = Modifier.padding(end = 6.dp),
+                                )
+                            }
+                            Text(
+                                Languages.name(code),
+                                style = MaterialTheme.typography.bodyLarge,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (isSelected) {
+                                IconButton(
+                                    onClick = { move(-1) },
+                                    enabled = selIdx > 0,
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = null)
+                                }
+                                IconButton(
+                                    onClick = { move(1) },
+                                    enabled = selIdx < currentSelected.lastIndex,
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null)
+                                }
+                            }
                         }
                     }
                 }
