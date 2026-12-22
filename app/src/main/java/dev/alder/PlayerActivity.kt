@@ -446,9 +446,12 @@ class PlayerActivity : AppCompatActivity() {
                         liveAutoSyncer.onEmbeddedCue(activeEmbCueStartMs, pos)
                         activeEmbCueStartMs = pos
                         activeEmbCueText = joined
+                        // Feed provisional start immediately so lock triggers 2-4s earlier!
+                        liveAutoSyncer.onEmbeddedCue(pos, pos + 2_000L)
                     } else if (activeEmbCueStartMs < 0L) {
                         activeEmbCueStartMs = pos
                         activeEmbCueText = joined
+                        liveAutoSyncer.onEmbeddedCue(pos, pos + 2_000L)
                     }
                 } else if (activeEmbCueStartMs >= 0L) {
                     liveAutoSyncer.onEmbeddedCue(activeEmbCueStartMs, pos)
@@ -670,10 +673,12 @@ class PlayerActivity : AppCompatActivity() {
         selectedAddonSubtitleState = sub
         activeEmbCueStartMs = -1L
         activeEmbCueText = ""
-        liveAutoSyncer.loadExternal(content)
+        val pos = if (::player.isInitialized) player.currentPosition.coerceAtLeast(0L) else 0L
+        val cacheKey = "${currentStream?.url ?: videoId}|${sub.url}"
+        liveAutoSyncer.loadExternal(content, cacheKey = cacheKey, curPosMs = pos)
         externalSubActiveState = liveAutoSyncer.hasExternalSub
         if (::player.isInitialized) {
-            externalSubLinesState = liveAutoSyncer.activeLinesAt(player.currentPosition.coerceAtLeast(0L))
+            externalSubLinesState = liveAutoSyncer.activeLinesAt(pos)
             configureAutoSyncAnchor(player.currentTracks)
         }
     }

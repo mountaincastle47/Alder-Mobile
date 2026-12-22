@@ -227,4 +227,63 @@ class LiveSubtitleAutoSyncerTest {
             abs(syncer.autoOffsetMs - 12_280L) <= 400L,
         )
     }
+
+    @Test
+    fun fastLock_convergesWithin2To4CuesAndCachesInstantly() {
+        LiveSubtitleAutoSyncer.clearSessionCache()
+        val embSrt = buildRealisticMovieSrt(seed = 777L, cueCount = 160)
+        val extSrt = buildRealisticMovieSrt(seed = 777L, cueCount = 160, offsetMs = -22_400L, splitMergeNoise = false)
+        val embCues = LiveSubtitleAutoSyncer.parseCues(embSrt)
+
+        val syncer = LiveSubtitleAutoSyncer()
+        syncer.loadExternal(extSrt, cacheKey = "stream_777|ko.srt", curPosMs = embCues[40].startMs)
+        var lockedAtCue = -1
+        for ((idx, c) in embCues.subList(40, 50).withIndex()) {
+            val res = syncer.onEmbeddedCue(c.startMs, c.endMs)
+            if (res != null && lockedAtCue < 0) {
+                lockedAtCue = idx + 1
+            }
+        }
+        assertTrue("Expected fast lock within 3 cues, got $lockedAtCue", lockedAtCue in 2..3)
+        assertTrue("Expected +22400ms, got ${syncer.autoOffsetMs}", abs(syncer.autoOffsetMs - 22_400L) <= 200L)
+
+        // Second open must restore in 0ms before ANY cue arrives!
+        val syncer2 = LiveSubtitleAutoSyncer()
+        syncer2.loadExternal(extSrt, cacheKey = "stream_777|ko.srt", curPosMs = embCues[40].startMs)
+        assertTrue("Expected 0ms cached offset +22400ms, got ${syncer2.autoOffsetMs}", abs(syncer2.autoOffsetMs - 22_400L) <= 200L)
+    }
+
+    @Test
+    fun hollywoodMovieWithSilentCreditsIsNotFalselyRescaled() {
+        // Real No Country for Old Men shape: 7338s movie, last dialogue at 6985s (ratio = 0.952)
+        val srt = """
+1
+00:00:38,000 --> 00:00:41,000
+Line 1
+
+2
+00:30:00,000 --> 00:30:02,000
+Line 2
+
+3
+01:00:00,000 --> 01:00:02,000
+Line 3
+
+4
+01:30:00,000 --> 01:30:02,000
+Line 4
+
+5
+01:56:23,000 --> 01:56:25,000
+Final line before 5m53s credits
+""".trimIndent()
+        val res = SmartSubtitlePicker.verifyAndPrepare(
+            bytes = srt.toByteArray(Charsets.UTF_8),
+            videoDurationMs = 7_338_000L,
+            videoFps = 23.976,
+            subFpsMilli = null,
+        ).getOrThrow()
+        assertNull("Must NOT falsely rescale a normal 23.976fps movie with silent end credits", res.resyncNote)
+        assertTrue(res.content.contains("01:56:23,000"))
+    }
 }

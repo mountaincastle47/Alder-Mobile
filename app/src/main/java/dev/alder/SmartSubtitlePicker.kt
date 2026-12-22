@@ -320,13 +320,6 @@ object SmartSubtitlePicker {
                 abs(sfps - 24.0) < 0.1 && abs(videoFps - 25.0) < 0.1 -> (24.0 / 25.0) to "Auto-synced 24→25fps"
                 else -> null
             }
-        } else if (durSec > 120.0 && videoFps != null && videoFps > 1.0) {
-            val ratio = lastSec / durSec
-            scaleNote = when {
-                ratio in 0.935..0.970 && abs(videoFps - 23.976) < 0.15 -> (25.0 / 23.976) to "Auto-synced 25→23.976fps"
-                ratio in 1.030..1.065 && abs(videoFps - 25.0) < 0.1 -> (23.976 / 25.0) to "Auto-synced 23.976→25fps"
-                else -> null
-            }
         }
 
         if (scaleNote == null) {
