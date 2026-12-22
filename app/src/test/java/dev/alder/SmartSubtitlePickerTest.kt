@@ -98,4 +98,28 @@ class SmartSubtitlePickerTest {
         assertEquals(listOf("en", "ko", "fr", "zh", "es"), groups.map { it.code })
         assertEquals("French", groups[2].name)
     }
+
+    @Test
+    fun filtersGroupsToPreferredWithActiveAndEmptyFallback() {
+        val subs = listOf(
+            Subtitle("https://s/en", "eng", "OS"),
+            Subtitle("https://s/ko", "kor", "OS"),
+            Subtitle("https://s/fr", "fra", "OS"),
+            Subtitle("https://s/sq", "alb", "OS"),
+            Subtitle("https://s/ar", "ara", "OS"),
+        )
+        val groups = SmartSubtitlePicker.groupByLanguage(subs, "en,ko,fr")
+        assertEquals(
+            listOf("en", "ko", "fr"),
+            SmartSubtitlePicker.filterGroupsToPreferred(groups, "en,ko,fr").map { it.code },
+        )
+        assertEquals(
+            listOf("en", "ko", "fr", "ar"),
+            SmartSubtitlePicker.filterGroupsToPreferred(groups, "en,ko,fr", "ar").map { it.code },
+        )
+        assertEquals(
+            groups.map { it.code },
+            SmartSubtitlePicker.filterGroupsToPreferred(groups, "ja").map { it.code },
+        )
+    }
 }

@@ -142,6 +142,29 @@ object SmartSubtitlePicker {
         )
     }
 
+    /**
+     * Filter grouped addon subtitles to only the user's preferred languages (plus any [activeLangCode]).
+     * Falls back to all [groups] if none of the preferred languages are available.
+     */
+    fun filterGroupsToPreferred(
+        groups: List<LanguageGroup>,
+        preferredLangsCsv: String?,
+        activeLangCode: String? = null,
+    ): List<LanguageGroup> {
+        val prefSet = preferredLangsCsv
+            ?.split(',', ';')
+            ?.map { normalizeLang(it.trim()).first }
+            ?.filter { it.isNotEmpty() && it != "und" }
+            ?.toSet()
+            .orEmpty()
+        if (prefSet.isEmpty()) return groups
+        val active = activeLangCode?.trim()?.lowercase(Locale.US)
+        val filtered = groups.filter { g ->
+            g.code in prefSet || (active != null && g.code.lowercase(Locale.US) == active)
+        }
+        return if (filtered.isNotEmpty()) filtered else groups
+    }
+
     fun scoreCandidate(
         sub: Subtitle,
         releaseText: String?,

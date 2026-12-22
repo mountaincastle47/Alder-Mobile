@@ -1717,13 +1717,34 @@ private fun TracksAndSpeedSheet(
 ) {
     val audioGroups = remember(tracks) { tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO } }
     val textGroups = remember(tracks) { tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT } }
+    val prefSubCodes = remember(preferredSubLang) {
+        preferredSubLang
+            ?.split(',', ';')
+            ?.map { SmartSubtitlePicker.normalizeLang(it.trim()).first }
+            ?.filter { it.isNotEmpty() && it != "und" }
+            ?.toSet()
+            .orEmpty()
+    }
+    val visibleTextGroups = remember(textGroups, prefSubCodes) {
+        if (prefSubCodes.isEmpty()) textGroups
+        else {
+            val matched = textGroups.filter { g ->
+                val lang = g.getTrackFormat(0).language
+                g.isSelected || lang.isNullOrBlank() || SmartSubtitlePicker.normalizeLang(lang).first in prefSubCodes
+            }
+            matched.ifEmpty { textGroups }
+        }
+    }
     val langGroups = remember(addonSubtitles, preferredSubLang) {
         SmartSubtitlePicker.groupByLanguage(addonSubtitles, preferredSubLang)
     }
+    val preferredLangGroups = remember(langGroups, preferredSubLang, selectedSubLangCode) {
+        SmartSubtitlePicker.filterGroupsToPreferred(langGroups, preferredSubLang, selectedSubLangCode)
+    }
     var subLangQuery by remember { mutableStateOf("") }
-    val filteredLangGroups = remember(langGroups, subLangQuery) {
+    val filteredLangGroups = remember(langGroups, preferredLangGroups, subLangQuery) {
         val q = subLangQuery.trim().lowercase(java.util.Locale.US)
-        if (q.isEmpty()) langGroups
+        if (q.isEmpty()) preferredLangGroups
         else langGroups.filter { it.name.lowercase(java.util.Locale.US).contains(q) || it.code.lowercase(java.util.Locale.US).contains(q) }
     }
 
@@ -1790,7 +1811,7 @@ private fun TracksAndSpeedSheet(
                 val noneSelected = selectedAddonSubtitle == null && textGroups.none { it.isSelected }
                 TrackOptionRow(label = stringResource(R.string.player_subtitles_off), selected = noneSelected, onClick = { onSelectText(null) })
             }
-            items(textGroups) { g ->
+            items(visibleTextGroups) { g ->
                 val fmt = g.getTrackFormat(0)
                 val label = listOfNotNull(
                     fmt.language?.let { Languages.name(it) },
