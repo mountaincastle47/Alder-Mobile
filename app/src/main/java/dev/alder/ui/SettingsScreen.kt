@@ -28,6 +28,8 @@ import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
@@ -81,6 +83,7 @@ fun SettingsScreen(
 
     var refreshTick by remember { mutableIntStateOf(0) }
     var activeDialog by remember { mutableStateOf<SettingChoiceSpec?>(null) }
+    var showSubLangsDialog by remember { mutableStateOf(false) }
     var showMdblistDialog by remember { mutableStateOf(false) }
     var checkingUpdate by remember { mutableStateOf(false) }
 
@@ -92,7 +95,7 @@ fun SettingsScreen(
     val dubPref = remember(refreshTick) { Settings.dub(context) }
     val audioLang = remember(refreshTick) { Settings.audioLanguage(context) }
     val subPref = remember(refreshTick) { Settings.subPref(context) }
-    val subLang = remember(refreshTick) { Settings.subtitleLanguage(context) }
+    val subLangs = remember(refreshTick) { Settings.subtitleLanguages(context) }
     val subSize = remember(refreshTick) { Settings.subtitleSize(context) }
     val subPos = remember(refreshTick) { Settings.subtitlePosition(context) }
     val subColor = remember(refreshTick) { Settings.subtitleColorName(context) }
@@ -605,18 +608,8 @@ fun SettingsScreen(
                 HorizontalDivider(color = AlderColors.Outline)
                 SettingValueRow(
                     title = strSubLang,
-                    value = Languages.name(subLang),
-                    onClick = {
-                        val langs = (listOf("ko", "en") + Languages.all).distinct().map { it to Languages.name(it) }
-                        activeDialog = SettingChoiceSpec(
-                            title = strSubLang,
-                            options = langs,
-                            current = subLang,
-                        ) { v ->
-                            prefs.edit().putString(Settings.profileKey(context, "subLang"), v as String).apply()
-                            refreshTick++
-                        }
-                    },
+                    value = subLangs.joinToString(", ") { Languages.name(it) },
+                    onClick = { showSubLangsDialog = true },
                 )
                 HorizontalDivider(color = AlderColors.Outline)
                 SettingValueRow(
@@ -848,6 +841,54 @@ fun SettingsScreen(
             },
             confirmButton = {
                 TextButton(onClick = { activeDialog = null }) {
+                    Text(stringResource(R.string.action_close))
+                }
+            },
+        )
+    }
+
+    if (showSubLangsDialog) {
+        val currentSelected = subLangs
+        val orderedCodes = remember(currentSelected) {
+            (currentSelected + listOf("en", "ko", "fr") + Languages.all).distinct()
+        }
+        AlertDialog(
+            onDismissRequest = { showSubLangsDialog = false },
+            containerColor = AlderColors.Surface,
+            title = { Text(strSubLang) },
+            text = {
+                LazyColumn(modifier = Modifier.fillMaxWidth()) {
+                    items(orderedCodes) { code ->
+                        val isSelected = code in currentSelected
+                        val toggle = {
+                            val next = if (isSelected) {
+                                if (currentSelected.size <= 1) currentSelected else currentSelected.filterNot { it == code }
+                            } else {
+                                currentSelected + code
+                            }
+                            Settings.setSubtitleLanguages(context, next)
+                            refreshTick++
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { toggle() }
+                                .padding(vertical = 6.dp),
+                        ) {
+                            Checkbox(
+                                checked = isSelected,
+                                onCheckedChange = { toggle() },
+                                colors = CheckboxDefaults.colors(checkedColor = AlderColors.Tungsten),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(Languages.name(code), style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSubLangsDialog = false }) {
                     Text(stringResource(R.string.action_close))
                 }
             },

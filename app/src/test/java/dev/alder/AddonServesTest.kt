@@ -45,4 +45,23 @@ class AddonServesTest {
         assertTrue(s(0).isVideo)
         assertFalse(s(27L * 1024).isVideo) // MyTrakt's "Mark Watched"
     }
+
+    @Test fun emptyResourceTypesFallsBackToManifestTypes() {
+        val a = addon("""{"id":"x","types":["movie","series"],"resources":[{"name":"subtitles","types":[]}]}""")
+        assertTrue(a.serves("subtitles", "movie", "tt0477348"))
+        assertTrue(a.serves("subtitles", "series", "tt0903747:1:1"))
+    }
+
+    @Test fun subtitleAddonsForAppendsOpenSubtitlesV3OnceForImdbIds() {
+        val proOnly = listOf(
+            addon("""{"id":"org.opensubtitles.pro","types":["movie","series"],"idPrefixes":["tt"],"resources":["subtitles"]}"""),
+        )
+        val eff = proOnly.subtitleAddonsFor("movie", "tt0477348")
+        org.junit.Assert.assertEquals(2, eff.size)
+        org.junit.Assert.assertEquals("org.stremio.opensubtitlesv3", eff.last().id)
+
+        val withOsv3 = proOnly + DEFAULT_OPENSUBTITLES_V3_ADDON
+        org.junit.Assert.assertEquals(2, withOsv3.subtitleAddonsFor("series", "tt0903747:1:1").size)
+        org.junit.Assert.assertTrue(proOnly.subtitleAddonsFor("series", "kitsu:12345:1").isEmpty())
+    }
 }

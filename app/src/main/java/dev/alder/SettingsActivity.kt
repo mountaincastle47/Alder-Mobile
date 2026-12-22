@@ -234,9 +234,22 @@ object Settings {
         .orEmpty().ifEmpty { Languages.code(Locale.getDefault().toLanguageTag()) ?: "en" }
     fun preferredAudio(c: Context, metaId: String?): String = metaId?.let { titleChoice(c, it)?.audio } ?: audioLanguage(c)
     fun fallbackAudio(c: Context): String = prefs(c).getString(profileKey(c, "audioFallback"), "en").orEmpty()
-    /** Two-letter code of the subtitles to start with: the TV's language unless one is picked. */
-    fun subtitleLanguage(c: Context): String = prefs(c).getString(profileKey(c, "subLang"), "")
-        .orEmpty().ifEmpty { Languages.code(Locale.getDefault().toLanguageTag()) ?: "en" }
+    /** Ordered list of preferred subtitle language codes for this profile (defaults to device language). */
+    fun subtitleLanguages(c: Context): List<String> {
+        val raw = prefs(c).getString(profileKey(c, "subLang"), "").orEmpty()
+        val parsed = raw.split(',', ';')
+            .mapNotNull { token -> token.trim().takeIf { it.isNotEmpty() }?.let { Languages.code(it) } }
+            .distinct()
+        return parsed.ifEmpty { listOf(Languages.code(Locale.getDefault().toLanguageTag()) ?: "en") }
+    }
+    fun subtitleLanguagesCsv(c: Context): String = subtitleLanguages(c).joinToString(",")
+    fun setSubtitleLanguages(c: Context, codes: List<String>) {
+        val cleaned = codes.mapNotNull { Languages.code(it) }.distinct()
+            .ifEmpty { listOf(Languages.code(Locale.getDefault().toLanguageTag()) ?: "en") }
+        prefs(c).edit().putString(profileKey(c, "subLang"), cleaned.joinToString(",")).apply()
+    }
+    /** Primary preferred subtitle language code (first entry in [subtitleLanguages]). */
+    fun subtitleLanguage(c: Context): String = subtitleLanguages(c).first()
     fun subtitleSize(c: Context) = prefs(c).getInt("subSize", 100) // percent of Media3's default size
     fun subtitleColorName(c: Context): String = prefs(c).getString("subColor", "white").orEmpty().ifEmpty { "white" }
     fun subtitleColor(c: Context) = subtitleColorValue(subtitleColorName(c))

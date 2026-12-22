@@ -39,8 +39,8 @@ object SmartSubtitlePicker {
         Triple("ko", "Korean", setOf("ko", "kor", "korean")),
         Triple("en", "English", setOf("en", "eng", "english")),
         Triple("ja", "Japanese", setOf("ja", "jpn", "japanese")),
-        Triple("zh", "Chinese", setOf("zh", "chi", "zho", "chinese", "chs", "cht")),
-        Triple("es", "Spanish", setOf("es", "spa", "spanish")),
+        Triple("zh", "Chinese", setOf("zh", "chi", "zho", "chinese", "chs", "cht", "zht", "zhe", "zhc")),
+        Triple("es", "Spanish", setOf("es", "spa", "spl", "spanish")),
         Triple("fr", "French", setOf("fr", "fre", "fra", "french")),
         Triple("de", "German", setOf("de", "ger", "deu", "german")),
         Triple("it", "Italian", setOf("it", "ita", "italian")),
@@ -116,7 +116,11 @@ object SmartSubtitlePicker {
 
     fun groupByLanguage(subs: List<Subtitle>, preferredLang: String? = null): List<LanguageGroup> {
         val prefs = buildList {
-            preferredLang?.let { add(normalizeLang(it).first) }
+            preferredLang
+                ?.split(',', ';')
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.forEach { add(normalizeLang(it).first) }
             add("en")
         }.filter { it != "und" }.distinct()
 

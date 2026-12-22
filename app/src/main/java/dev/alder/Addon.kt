@@ -81,9 +81,10 @@ class Addon(val descriptor: JSONObject) {
         val own = entry as? JSONObject
         // As stremio-core's is_resource_supported: a resource written out in full uses only its own prefixes (none
         // means every id), and an empty list also means every id. Reading [] as "no id" left such add-ons unasked.
-        val types = (own?.optJSONArray("types") ?: manifest.optJSONArray("types")).strings()
+        val types = own?.optJSONArray("types")?.strings()?.takeIf { it.isNotEmpty() }
+            ?: manifest.optJSONArray("types").strings()
         val prefixes = (if (own != null) own.optJSONArray("idPrefixes") else manifest.optJSONArray("idPrefixes"))?.strings()
-        return type in types && (prefixes.isNullOrEmpty() || prefixes.any { id.startsWith(it) })
+        return (types.isEmpty() || type in types) && (prefixes.isNullOrEmpty() || prefixes.any { id.startsWith(it) })
     }
 
     // Catalogs (one [genre] of them with Stremio's `genre` extra) and details are kept on disk as they arrive; the saved*
@@ -209,6 +210,7 @@ class Addon(val descriptor: JSONObject) {
         stream: Stream? = null,
         videoHash: String? = null,
         videoSize: Long = 0L,
+        preferredLangs: List<String> = emptyList(),
     ): List<Subtitle> {
         val effectiveSize = if (videoSize > 0L) videoSize else (stream?.size ?: 0L)
         val extras = subtitleExtras(stream?.filename, effectiveSize, videoHash)
@@ -225,8 +227,15 @@ class Addon(val descriptor: JSONObject) {
             }
         if (extras.isEmpty()) return fetchAt(path)
         val withExtras = path.removeSuffix(".json") + "/" + extras + ".json"
-        val primary = runCatching { fetchAt(withExtras) }.getOrNull()
-        return if (!primary.isNullOrEmpty()) primary else fetchAt(path)
+        val primary = runCatching { fetchAt(withExtras) }.getOrNull().orEmpty()
+        if (primary.isEmpty()) return fetchAt(path)
+        val wantCodes = preferredLangs.map { SmartSubtitlePicker.normalizeLang(it).first }.filter { it != "und" }
+        val haveCodes = primary.map { SmartSubtitlePicker.normalizeLang(it.lang).first }.toSet()
+        if (wantCodes.isNotEmpty() && wantCodes.any { it !in haveCodes }) {
+            val bare = runCatching { fetchAt(path) }.getOrDefault(emptyList())
+            if (bare.isNotEmpty()) return (primary + bare).distinctBy { it.url }
+        }
+        return primary
     }
 
     // Ids such as "tt0903747:1:2" keep their colons, like Stremio's own requests.
@@ -267,6 +276,40 @@ fun List<Addon>.meta(type: String, id: String, together: Boolean = false, report
 /** Last time's details from disk, from the first add-on in the account's order that kept some; no network. */
 fun List<Addon>.savedMeta(type: String, id: String, maxAgeMs: Long? = null, episodes: Boolean = false): Meta? =
     filter { it.serves("meta", type, id) }.firstNotNullOfOrNull { runCatching { it.savedMeta(type, id, maxAgeMs, episodes) }.getOrNull() }
+
+val DEFAULT_OPENSUBTITLES_V3_ADDON: Addon by lazy {
+    Addon(
+        JSONObject()
+            .put("transportUrl", "https://opensubtitles-v3.strem.io/manifest.json")
+            .put(
+                "manifest",
+                JSONObject()
+                    .put("id", "org.stremio.opensubtitlesv3")
+                    .put("name", "OpenSubtitles v3")
+                    .put("version", "1.0.0")
+                    .put("resources", JSONArray().put("subtitles"))
+                    .put("types", JSONArray().put("movie").put("series"))
+                    .put("idPrefixes", JSONArray().put("tt")),
+            )
+            .put("flags", JSONObject().put("official", true)),
+    )
+}
+
+/**
+ * Installed subtitle addons for [type]/[videoId], automatically appending Stremio's public all-languages
+ * OpenSubtitles v3 addon when missing so newly selected preferred languages (e.g. French) always appear.
+ */
+fun List<Addon>.subtitleAddonsFor(type: String, videoId: String): List<Addon> {
+    val subAddons = filter { it.serves("subtitles", type, videoId) }.toMutableList()
+    val hasOsv3 = subAddons.any {
+        it.id == "org.stremio.opensubtitlesv3" ||
+            it.transportUrl.contains("opensubtitles-v3.strem.io", ignoreCase = true)
+    }
+    if (!hasOsv3 && DEFAULT_OPENSUBTITLES_V3_ADDON.serves("subtitles", type, videoId)) {
+        subAddons += DEFAULT_OPENSUBTITLES_V3_ADDON
+    }
+    return subAddons
+}
 
 private val metaPool = java.util.concurrent.Executors.newCachedThreadPool { r ->
     Thread(r, "alder-meta").apply { isDaemon = true }

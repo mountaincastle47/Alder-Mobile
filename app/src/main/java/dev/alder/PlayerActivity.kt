@@ -317,8 +317,12 @@ class PlayerActivity : AppCompatActivity() {
         trackSelector = DefaultTrackSelector(this).apply {
             parameters = buildUponParameters()
                 .setPreferredAudioLanguage(Settings.preferredAudio(this@PlayerActivity, metaId))
-                .setPreferredTextLanguage(
-                    if (Settings.subtitles(this@PlayerActivity)) Settings.subtitleLanguage(this@PlayerActivity) else null
+                .setPreferredTextLanguages(
+                    *(if (Settings.subtitles(this@PlayerActivity)) {
+                        Settings.subtitleLanguages(this@PlayerActivity).toTypedArray()
+                    } else {
+                        emptyArray()
+                    })
                 )
                 .build()
         }
@@ -728,18 +732,19 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun fetchAddonSubtitles(stream: Stream) {
         val key = authKey ?: return
-        val wantSub = Settings.subtitleLanguage(this)
+        val wantSubs = Settings.subtitleLanguages(this)
+        val wantSubsCsv = wantSubs.joinToString(",")
         val openedSnap = openedSource
         Screen.pool.execute {
             val osHash = openedSnap?.let { SmartSubtitlePicker.computeOpenSubtitlesHash(it.url, it.headers) }
             val subAddons = runCatching {
-                Stremio.addons(key).filter { it.serves("subtitles", type, videoId) }
-            }.getOrDefault(emptyList())
+                Stremio.addons(key).subtitleAddonsFor(type, videoId)
+            }.getOrDefault(listOf(DEFAULT_OPENSUBTITLES_V3_ADDON).filter { it.serves("subtitles", type, videoId) })
             val completion = java.util.concurrent.ExecutorCompletionService<List<Subtitle>>(Screen.pool)
             val futures = subAddons.map { addon ->
                 completion.submit {
                     runCatching {
-                        addon.subtitles(type, videoId, stream, osHash?.first, osHash?.second ?: 0L)
+                        addon.subtitles(type, videoId, stream, osHash?.first, osHash?.second ?: 0L, wantSubs)
                     }.getOrDefault(emptyList())
                 }
             }
@@ -752,15 +757,10 @@ class PlayerActivity : AppCompatActivity() {
                 collected += runCatching { done.get() }.getOrDefault(emptyList())
             }
             futures.forEach { it.cancel(true) }
-            val subs = collected
-                .distinctBy { it.url }
-                .sortedWith(
-                    compareBy<Subtitle>(
-                        { Languages.match(it.lang, wantSub) == 0 },
-                        { Languages.match(it.lang, "en") == 0 },
-                        { Languages.name(it.lang) },
-                    ),
-                )
+            val subs = SmartSubtitlePicker.groupByLanguage(
+                collected.distinctBy { it.url },
+                wantSubsCsv,
+            ).flatMap { it.candidates }
             runOnUiThread {
                 if (!isDestroyed) {
                     addonSubtitlesState = subs
@@ -1616,7 +1616,7 @@ class PlayerActivity : AppCompatActivity() {
                 tracks = currentTracksState,
                 addonSubtitles = addonSubtitlesState,
                 selectedAddonSubtitle = selectedAddonSubtitleState,
-                preferredSubLang = Settings.subtitleLanguage(context),
+                preferredSubLang = Settings.subtitleLanguagesCsv(context),
                 selectedSubLangCode = selectedSubLangCodeState,
                 subPickerStatus = subPickerStatusState,
                 subPickerBusy = subPickerBusyState,

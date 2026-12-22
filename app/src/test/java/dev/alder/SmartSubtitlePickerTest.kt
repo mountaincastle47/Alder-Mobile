@@ -84,4 +84,18 @@ class SmartSubtitlePickerTest {
         assertTrue(kotlin.math.abs(synced!!.first - (25.0 / 23.976)) < 0.002)
         assertTrue(kotlin.math.abs(synced.second - 3_500L) <= 200L)
     }
+
+    @Test
+    fun groupsMultiLanguagePreferredCsvInPriorityOrder() {
+        val subs = listOf(
+            Subtitle("https://s/es", "spl", "OS"),
+            Subtitle("https://s/fr", "fra", "OS"),
+            Subtitle("https://s/ko", "kor", "OS"),
+            Subtitle("https://s/en", "eng", "OS"),
+            Subtitle("https://s/zh", "zht", "OS"),
+        )
+        val groups = SmartSubtitlePicker.groupByLanguage(subs, "en,ko,fr")
+        assertEquals(listOf("en", "ko", "fr", "zh", "es"), groups.map { it.code })
+        assertEquals("French", groups[2].name)
+    }
 }
