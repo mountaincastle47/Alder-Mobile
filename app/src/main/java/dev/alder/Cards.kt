@@ -363,6 +363,18 @@ internal class HorizontalCardRail(
         override fun computeScrollDeltaToGetChildRectOnScreen(rect: Rect) = 0
         override fun getLeftFadingEdgeStrength() = if (rightFadePx > 0) 0f else super.getLeftFadingEdgeStrength()
 
+        override fun onGenericMotionEvent(event: android.view.MotionEvent): Boolean {
+            // Never trap pure vertical mouse-wheel scrolling inside a horizontal rail;
+            // let vertical wheel events bubble up to the parent page ScrollView.
+            if (event.action == android.view.MotionEvent.ACTION_SCROLL &&
+                event.getAxisValue(android.view.MotionEvent.AXIS_HSCROLL) == 0f &&
+                event.getAxisValue(android.view.MotionEvent.AXIS_VSCROLL) != 0f
+            ) {
+                return false
+            }
+            return super.onGenericMotionEvent(event)
+        }
+
         override fun dispatchKeyEvent(event: KeyEvent): Boolean {
             val left = event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT
             val right = event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
