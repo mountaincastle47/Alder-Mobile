@@ -20,48 +20,8 @@ object SmiConverter {
     private val numericEntityRegex = Regex("&#(\\d+);")
     private val hexEntityRegex = Regex("&#x([0-9a-fA-F]+);")
 
-    fun decodeBytes(bytes: ByteArray): String {
-        if (bytes.isEmpty()) return ""
-        if (bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()) {
-            return String(bytes, 3, bytes.size - 3, Charsets.UTF_8)
-        }
-        if (bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) {
-            return String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
-        }
-        if (bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) {
-            return String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
-        }
-        if (isValidUtf8(bytes)) {
-            return String(bytes, Charsets.UTF_8)
-        }
-        val cp949 = runCatching { Charset.forName("x-windows-949") }.getOrNull()
-            ?: runCatching { Charset.forName("EUC-KR") }.getOrNull()
-        if (cp949 != null) {
-            return String(bytes, cp949)
-        }
-        return String(bytes, Charsets.ISO_8859_1)
-    }
-
-    private fun isValidUtf8(bytes: ByteArray): Boolean {
-        var i = 0
-        while (i < bytes.size) {
-            val b = bytes[i].toInt() and 0xFF
-            val follow = when {
-                b <= 0x7F -> 0
-                b in 0xC2..0xDF -> 1
-                b in 0xE0..0xEF -> 2
-                b in 0xF0..0xF4 -> 3
-                else -> return false
-            }
-            if (i + follow >= bytes.size) return false
-            for (j in 1..follow) {
-                val c = bytes[i + j].toInt() and 0xFF
-                if ((c and 0xC0) != 0x80) return false
-            }
-            i += follow + 1
-        }
-        return true
-    }
+    fun decodeBytes(bytes: ByteArray, lang: String? = null, sencHint: String? = null): String =
+        SubtitleDecoder.decode(bytes, lang, sencHint)
 
     fun toSrt(smi: String): String {
         val cleaned = smi

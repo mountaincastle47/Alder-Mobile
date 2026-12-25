@@ -332,9 +332,12 @@ object SmartSubtitlePicker {
         videoDurationMs: Long = 0L,
         videoFps: Double? = null,
         subFpsMilli: Int? = null,
+        lang: String? = null,
+        sencHint: String? = null,
     ): Result<VerifiedSub> {
         if (bytes.isEmpty()) return Result.failure(IllegalArgumentException("Empty subtitle"))
-        val decoded = SmiConverter.decodeBytes(bytes)
+        val unpacked = runCatching { SubtitleFiles.unpack(bytes) }.getOrDefault(bytes)
+        val decoded = SubtitleDecoder.decode(unpacked, lang, sencHint)
         val trimmed = decoded.trimStart()
         val head = trimmed.take(128).lowercase(Locale.US)
         if (head.startsWith("<!doctype") || head.startsWith("<html") || head.startsWith("{\"error")) {
@@ -673,6 +676,10 @@ object SmartSubtitlePicker {
                 bestOffsetMs = top.first
                 bestScaleSecond = runnerUp
             }
+            if (abs(scale - 1.0) < 1e-6 && bestF1 >= 0.78 && bestScore >= 0.80) {
+                val r1 = bestScore / maxOf(bestScaleSecond, 0.05)
+                if (r1 >= 1.15) break
+            }
         }
 
         val ratio = bestScore / maxOf(bestScaleSecond, 0.05)
@@ -754,13 +761,19 @@ object SmartSubtitlePicker {
         var refTextCache: String? = null
 
         for (candidate in filtered.take(6)) {
-            val bytes = downloadBytes(candidate.url) ?: continue
-            var verified = verifyAndPrepare(bytes, videoDurationMs, videoFps, candidate.fpsMilli).getOrNull() ?: continue
+            val (rawUrl, sencHint) = SubtitleDecoder.rawSubtitleUrl(candidate.url)
+            val bytes = (if (rawUrl != candidate.url) downloadBytes(rawUrl) ?: downloadBytes(candidate.url) else downloadBytes(candidate.url)) ?: continue
+            var verified = verifyAndPrepare(bytes, videoDurationMs, videoFps, candidate.fpsMilli, candidate.lang, sencHint).getOrNull() ?: continue
             if ((verified.ext == "srt" || verified.ext == "vtt") && verified.resyncNote == null &&
                 !referenceUrl.isNullOrBlank() && referenceUrl != candidate.url && !candidate.matchType.equals("h", true)
             ) {
                 if (refTextCache == null) {
-                    refTextCache = downloadBytes(referenceUrl)?.let { SmiConverter.decodeBytes(it) }
+                    val (refRaw, refHint) = SubtitleDecoder.rawSubtitleUrl(referenceUrl)
+                    val refBytes = if (refRaw != referenceUrl) downloadBytes(refRaw) ?: downloadBytes(referenceUrl) else downloadBytes(referenceUrl)
+                    refTextCache = refBytes?.let {
+                        val u = runCatching { SubtitleFiles.unpack(it) }.getOrDefault(it)
+                        SubtitleDecoder.decode(u, null, refHint)
+                    }
                 }
                 if (refTextCache != null) {
                     val synced = autoSyncAgainstReference(verified.content, refTextCache!!)
@@ -773,7 +786,7 @@ object SmartSubtitlePicker {
                     }
                 }
             }
-            val outFile = File(outDir, "sub_${candidate.url.hashCode().toUInt()}.${verified.ext}")
+            val outFile = File(outDir, "sub2_${candidate.url.hashCode().toUInt()}.${verified.ext}")
             outFile.writeText(verified.content, Charsets.UTF_8)
             val localSub = candidate.copy(url = Uri.fromFile(outFile).toString())
             return PickedSubtitle(localSub, verified.cueCount, verified.resyncNote, candidate.url, verified.content)

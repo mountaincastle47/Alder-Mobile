@@ -267,4 +267,10 @@
     <string name="settings_auto_switch_buffer_desc">45초 내 3회 이상 버퍼링 시 다음 스트림으로 전환</string>
     <string name="player_switching_stream">버퍼링이 심해 다른 스트림으로 전환 중…</string>
     <string name="player_heavy_buffering">버퍼링이 반복됩니다. 다른 소스를 선택해 보세요.</string>
+    <string name="player_sub_delay">자막 싱크 지연</string>
+    <string name="player_sub_auto_sync">자동</string>
+    <string name="player_sub_reset">초기화</string>
+    <string name="player_sub_delay_type_title">자막 지연 시간 입력 (초)</string>
+    <string name="player_sub_delay_type_hint">예: -2.5, +10.3, 0</string>
+    <string name="player_sub_delay_apply">적용</string>
 </resources>

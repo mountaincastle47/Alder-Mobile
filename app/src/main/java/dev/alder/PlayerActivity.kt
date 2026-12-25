@@ -137,11 +137,32 @@ import org.json.JSONObject
 import kotlin.math.abs
 
 @OptIn(UnstableApi::class)
+internal class MobileOffsettableTextRenderer(
+    private val delegate: androidx.media3.exoplayer.text.TextRenderer,
+) : androidx.media3.exoplayer.Renderer by delegate, androidx.media3.exoplayer.RendererCapabilities by delegate {
+    @Volatile
+    var offsetUs: Long = 0L
+
+    override fun getName(): String = delegate.name
+    override fun getTrackType(): Int = delegate.trackType
+    override fun getCapabilities(): androidx.media3.exoplayer.RendererCapabilities = this
+
+    override fun render(positionUs: Long, elapsedRealtimeUs: Long) {
+        delegate.render(maxOf(0L, positionUs - offsetUs), elapsedRealtimeUs)
+    }
+
+    override fun resetPosition(positionUs: Long, join: Boolean) {
+        delegate.resetPosition(maxOf(0L, positionUs - offsetUs), join)
+    }
+}
+
+@OptIn(UnstableApi::class)
 class PlayerActivity : AppCompatActivity() {
     private lateinit var player: ExoPlayer
     private lateinit var trackSelector: DefaultTrackSelector
     private var dialogueAudioProcessor: DialogueAudioProcessor? = null
     private var speechVadProcessor: SpeechVadAudioProcessor? = null
+    private var textRenderer: MobileOffsettableTextRenderer? = null
     private val liveAutoSyncer = LiveSubtitleAutoSyncer()
     @Volatile
     private var lastKnownPosMs: Long = 0L
@@ -189,6 +210,8 @@ class PlayerActivity : AppCompatActivity() {
     private var selectedSubLangCodeState by mutableStateOf<String?>(null)
     private var subPickerStatusState by mutableStateOf("")
     private var subPickerBusyState by mutableStateOf(false)
+    private var subDelayMsState by mutableLongStateOf(0L)
+    private var subAutoSyncStatusState by mutableStateOf("")
     private var triedSubUrlsState by mutableStateOf<Set<String>>(emptySet())
     private var externalSubActiveState by mutableStateOf(false)
     private var externalSubLinesState by mutableStateOf<List<String>>(emptyList())
@@ -206,19 +229,21 @@ class PlayerActivity : AppCompatActivity() {
                 } ?: uri.lastPathSegment ?: "subtitle.srt"
                 val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching null
                 val outDir = java.io.File(cacheDir, "local_subs").apply { mkdirs() }
+                val unpacked = runCatching { SubtitleFiles.unpack(bytes) }.getOrDefault(bytes)
                 val lower = displayName.lowercase(java.util.Locale.ROOT)
                 val looksLikeSmi = lower.endsWith(".smi") || lower.endsWith(".sami")
+                val prefLang = Settings.subtitleLanguages(this).firstOrNull()
                 val textContent = if (looksLikeSmi) {
-                    SmiConverter.toSrt(SmiConverter.decodeBytes(bytes))
+                    SmiConverter.toSrt(SubtitleDecoder.decode(unpacked, prefLang))
                 } else {
-                    SmiConverter.decodeBytes(bytes)
+                    SubtitleDecoder.decode(unpacked, prefLang)
                 }
                 if (textContent.isBlank()) return@runCatching null
                 val outFile = if (looksLikeSmi) {
                     java.io.File(outDir, "local_sub.srt").apply { writeText(textContent, Charsets.UTF_8) }
                 } else {
                     val safeName = displayName.replace(Regex("[^A-Za-z0-9._-]"), "_")
-                    java.io.File(outDir, safeName).apply { writeBytes(bytes) }
+                    java.io.File(outDir, safeName).apply { writeText(textContent, Charsets.UTF_8) }
                 }
                 Subtitle(Uri.fromFile(outFile).toString(), "und", displayName) to textContent
             }.getOrNull()
@@ -340,11 +365,15 @@ class PlayerActivity : AppCompatActivity() {
         }
         speechVadProcessor = vad
 
-        liveAutoSyncer.onSyncUpdated = { _, status ->
+        liveAutoSyncer.onSyncUpdated = { offsetMs, status ->
             runOnUiThread {
-                if (!isDestroyed && status.isNotEmpty()) {
-                    val base = subPickerStatusState.substringBefore(" · Auto-Sync:")
-                    subPickerStatusState = if (base.isNotBlank()) "$base · $status" else status
+                if (!isDestroyed) {
+                    subDelayMsState = offsetMs
+                    subAutoSyncStatusState = status
+                    if (status.isNotEmpty()) {
+                        val base = subPickerStatusState.substringBefore(" · Auto-Sync:").substringBefore(" · Reset").substringBefore(" · Manual:")
+                        subPickerStatusState = if (base.isNotBlank()) "$base · $status" else status
+                    }
                 }
             }
         }
@@ -357,6 +386,23 @@ class PlayerActivity : AppCompatActivity() {
             ): AudioSink = DefaultAudioSink.Builder(context)
                 .setAudioProcessors(arrayOf(processor, vad))
                 .build()
+
+            override fun buildTextRenderers(
+                context: Context,
+                output: androidx.media3.exoplayer.text.TextOutput,
+                outputLooper: android.os.Looper,
+                extensionRendererMode: Int,
+                out: java.util.ArrayList<androidx.media3.exoplayer.Renderer>,
+            ) {
+                val list = java.util.ArrayList<androidx.media3.exoplayer.Renderer>()
+                super.buildTextRenderers(context, output, outputLooper, extensionRendererMode, list)
+                val wrapped = list.map { r ->
+                    if (r is androidx.media3.exoplayer.text.TextRenderer) {
+                        MobileOffsettableTextRenderer(r).also { textRenderer = it }
+                    } else r
+                }
+                out.addAll(wrapped)
+            }
         }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
 
         val loadControlBuilder = DefaultLoadControl.Builder()
@@ -443,9 +489,14 @@ class PlayerActivity : AppCompatActivity() {
             override fun onCues(cueGroup: androidx.media3.common.text.CueGroup) {
                 if (!liveAutoSyncer.hasExternalSub) return
                 val pos = player.currentPosition.coerceAtLeast(0L)
-                val joined = cueGroup.cues.mapNotNull { it.text?.toString()?.trim() }
-                    .filter { it.isNotEmpty() }
-                    .joinToString("\n")
+                val joined = cueGroup.cues.mapNotNull { cue ->
+                    val txt = cue.text?.toString()?.trim()
+                    if (!txt.isNullOrEmpty()) {
+                        txt
+                    } else {
+                        cue.bitmap?.let { bmp -> "#bmp:${bmp.width}x${bmp.height}:${cue.line}:${cue.position}" }
+                    }
+                }.joinToString("\n")
                 if (joined.isNotEmpty()) {
                     if (activeEmbCueStartMs >= 0L && joined != activeEmbCueText) {
                         liveAutoSyncer.onEmbeddedCue(activeEmbCueStartMs, pos)
@@ -716,18 +767,19 @@ class PlayerActivity : AppCompatActivity() {
             if ("sdh" in label || "hearing" in label) score -= 30
             if ("full" in label) score += 30
             if (lang == "en" || lang == "eng") score += 50
+            if (mime.contains("pgs") || mime.contains("vobsub") || mime.contains("dvb")) score -= 120
             score
         }
-        val bestMime = bestGroup?.getTrackFormat(0)?.sampleMimeType?.lowercase(java.util.Locale.US) ?: ""
-        val usableTextAnchor = bestGroup != null && !bestMime.contains("pgs") && !bestMime.contains("vobsub") && !bestMime.contains("dvb")
-        if (usableTextAnchor && bestGroup != null) {
-            speechVadProcessor?.enabled = false
+        if (bestGroup != null) {
+            val bestMime = bestGroup.getTrackFormat(0).sampleMimeType?.lowercase(java.util.Locale.US) ?: ""
+            val isBitmap = bestMime.contains("pgs") || bestMime.contains("vobsub") || bestMime.contains("dvb")
+            speechVadProcessor?.enabled = isBitmap
             trackSelector.parameters = trackSelector.buildUponParameters()
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                 .setOverrideForType(TrackSelectionOverride(bestGroup.mediaTrackGroup, 0))
                 .build()
         } else {
-            // No embedded text track available -> enable transparent Audio-VAD fallback!
+            // No embedded track available -> enable speech-band Audio-VAD fallback!
             speechVadProcessor?.enabled = true
         }
     }
@@ -1632,12 +1684,42 @@ class PlayerActivity : AppCompatActivity() {
                 selectedSubLangCode = selectedSubLangCodeState,
                 subPickerStatus = subPickerStatusState,
                 subPickerBusy = subPickerBusyState,
+                subDelayMs = subDelayMsState,
+                subAutoSyncStatus = subAutoSyncStatusState,
                 playbackSpeed = playbackSpeed,
                 clearDialogue = clearDialogue,
                 subPositionPct = subPositionPct,
                 onSelectSubPosition = { pct ->
                     subPositionPct = pct
                     Settings.setSubtitlePosition(context, pct)
+                },
+                onSetSubDelayMs = { nextMs ->
+                    val clamped = nextMs.coerceIn(-360_000L, 360_000L)
+                    subDelayMsState = clamped
+                    if (liveAutoSyncer.hasExternalSub) {
+                        liveAutoSyncer.setManualDelay(clamped)
+                        speechVadProcessor?.enabled = false
+                        externalSubLinesState = liveAutoSyncer.activeLinesAt(player.currentPosition.coerceAtLeast(0L))
+                    } else {
+                        textRenderer?.offsetUs = clamped * 1000L
+                    }
+                },
+                onResetSubDelay = {
+                    subDelayMsState = 0L
+                    textRenderer?.offsetUs = 0L
+                    if (liveAutoSyncer.hasExternalSub) {
+                        liveAutoSyncer.resetToZero()
+                        speechVadProcessor?.enabled = false
+                        externalSubLinesState = liveAutoSyncer.activeLinesAt(player.currentPosition.coerceAtLeast(0L))
+                    }
+                },
+                onAutoSyncNow = {
+                    subDelayMsState = 0L
+                    if (liveAutoSyncer.hasExternalSub) {
+                        liveAutoSyncer.forceResync()
+                        configureAutoSyncAnchor(player.currentTracks)
+                        externalSubLinesState = liveAutoSyncer.activeLinesAt(player.currentPosition.coerceAtLeast(0L))
+                    }
                 },
                 onSelectAudio = { group ->
                     trackSelector.parameters = trackSelector.buildUponParameters()
@@ -1670,12 +1752,16 @@ class PlayerActivity : AppCompatActivity() {
                             if (sub.url.startsWith("file://")) {
                                 java.io.File(Uri.parse(sub.url).path ?: return@runCatching null).readText(Charsets.UTF_8)
                             } else {
-                                val conn = java.net.URL(sub.url).openConnection() as java.net.HttpURLConnection
-                                conn.connectTimeout = 5_000
-                                conn.readTimeout = 6_000
-                                conn.setRequestProperty("User-Agent", "Alder/1.0")
-                                val bytes = conn.inputStream.use { it.readBytes() }.also { conn.disconnect() }
-                                SmartSubtitlePicker.verifyAndPrepare(bytes, durationState).getOrNull()?.content
+                                val (rawUrl, sencHint) = SubtitleDecoder.rawSubtitleUrl(sub.url)
+                                fun dl(u: String): ByteArray {
+                                    val conn = java.net.URL(u).openConnection() as java.net.HttpURLConnection
+                                    conn.connectTimeout = 5_000
+                                    conn.readTimeout = 6_000
+                                    conn.setRequestProperty("User-Agent", "Alder/1.0")
+                                    return conn.inputStream.use { it.readBytes() }.also { conn.disconnect() }
+                                }
+                                val bytes = if (rawUrl != sub.url) runCatching { dl(rawUrl) }.getOrElse { dl(sub.url) } else dl(sub.url)
+                                SmartSubtitlePicker.verifyAndPrepare(bytes, durationState, lang = sub.lang, sencHint = sencHint).getOrNull()?.content
                             }
                         }.getOrNull()
                         runOnUiThread {
@@ -1720,10 +1806,15 @@ private fun TracksAndSpeedSheet(
     selectedSubLangCode: String?,
     subPickerStatus: String,
     subPickerBusy: Boolean,
+    subDelayMs: Long,
+    subAutoSyncStatus: String,
     playbackSpeed: Float,
     clearDialogue: Boolean,
     subPositionPct: Int,
     onSelectSubPosition: (Int) -> Unit,
+    onSetSubDelayMs: (Long) -> Unit,
+    onResetSubDelay: () -> Unit,
+    onAutoSyncNow: () -> Unit,
     onSelectAudio: (Tracks.Group) -> Unit,
     onSelectText: (Tracks.Group?) -> Unit,
     onSelectAddonSubtitle: (Subtitle) -> Unit,
@@ -1889,6 +1980,91 @@ private fun TracksAndSpeedSheet(
                 }
             }
             item {
+                Spacer(Modifier.height(8.dp))
+                var showDelayDialog by remember { mutableStateOf(false) }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(stringResource(R.string.player_sub_delay), style = MaterialTheme.typography.labelLarge, color = AlderColors.TextSecondary)
+                        if (subAutoSyncStatus.isNotEmpty()) {
+                            Text(subAutoSyncStatus, style = MaterialTheme.typography.bodySmall, color = AlderColors.Tungsten)
+                        }
+                    }
+                    TextButton(onClick = onAutoSyncNow) {
+                        Text(stringResource(R.string.player_sub_auto_sync))
+                    }
+                    TextButton(onClick = onResetSubDelay) {
+                        Text(
+                            stringResource(R.string.player_sub_reset),
+                            color = if (subDelayMs != 0L) AlderColors.Tungsten else AlderColors.TextSecondary,
+                        )
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = { onSetSubDelayMs(subDelayMs - 500L) },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+                    ) { Text("-0.5s") }
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = { onSetSubDelayMs(subDelayMs - 100L) },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+                    ) { Text("-0.1s") }
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = { showDelayDialog = true },
+                        modifier = Modifier.weight(1.25f),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            "%+.2fs".format(java.util.Locale.US, subDelayMs / 1000.0),
+                            color = if (subDelayMs != 0L) AlderColors.Tungsten else AlderColors.TextPrimary,
+                        )
+                    }
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = { onSetSubDelayMs(subDelayMs + 100L) },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+                    ) { Text("+0.1s") }
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = { onSetSubDelayMs(subDelayMs + 500L) },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+                    ) { Text("+0.5s") }
+                }
+                if (showDelayDialog) {
+                    var draft by remember(showDelayDialog) {
+                        mutableStateOf(if (subDelayMs == 0L) "0" else "%.2f".format(java.util.Locale.US, subDelayMs / 1000.0))
+                    }
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = { showDelayDialog = false },
+                        title = { Text(stringResource(R.string.player_sub_delay_type_title)) },
+                        text = {
+                            androidx.compose.material3.OutlinedTextField(
+                                value = draft,
+                                onValueChange = { draft = it },
+                                placeholder = { Text(stringResource(R.string.player_sub_delay_type_hint)) },
+                                singleLine = true,
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                val parsed = draft.replace(',', '.').toDoubleOrNull()
+                                if (parsed != null) onSetSubDelayMs((parsed * 1000.0).toLong())
+                                showDelayDialog = false
+                            }) { Text(stringResource(R.string.player_sub_delay_apply)) }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showDelayDialog = false }) { Text(stringResource(R.string.action_cancel)) }
+                        },
+                    )
+                }
                 Spacer(Modifier.height(8.dp))
                 Text("Subtitle Position", style = MaterialTheme.typography.labelLarge, color = AlderColors.TextSecondary)
                 Spacer(Modifier.height(6.dp))

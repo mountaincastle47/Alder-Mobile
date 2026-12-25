@@ -23,14 +23,20 @@ internal object SubtitleFiles {
 
     /** Blocks on the network: off the main thread. */
     fun prepare(dir: File, sub: Subtitle): Ready {
-        val name = "sub-" + java.security.MessageDigest.getInstance("SHA-256").digest(sub.url.toByteArray())
+        val name = "sub2-" + java.security.MessageDigest.getInstance("SHA-256").digest(sub.url.toByteArray())
             .joinToString("") { "%02x".format(it) }.take(32)
         File(dir, "$name.txt").takeIf { it.exists() }?.let { it.setLastModified(System.currentTimeMillis()); return Ready(it, mimeOf(it.readText())) }
-        val text = decode(unpack(Http.bytes(sub.url, strict = true)), sub.lang)
+        val (rawUrl, sencHint) = SubtitleDecoder.rawSubtitleUrl(sub.url)
+        val rawBytes = if (rawUrl != sub.url) {
+            runCatching { Http.bytes(rawUrl, strict = true) }.getOrElse { Http.bytes(sub.url, strict = true) }
+        } else {
+            Http.bytes(sub.url, strict = true)
+        }
+        val text = decode(unpack(rawBytes), sub.lang, sencHint)
         dir.mkdirs()
         // Files not used for a week go; a new one is written whole, then named, so a cut write is never served.
         val weekAgo = System.currentTimeMillis() - 7 * 24 * 3600_000L
-        dir.listFiles()?.filter { it.name.startsWith("sub-") && it.lastModified() < weekAgo }?.forEach { it.delete() }
+        dir.listFiles()?.filter { (it.name.startsWith("sub-") || it.name.startsWith("sub2-")) && it.lastModified() < weekAgo }?.forEach { it.delete() }
         val file = File(dir, "$name.txt")
         File.createTempFile(name, ".tmp", dir).apply { writeText(text); if (!renameTo(file)) { delete(); error("subtitle not saved") } }
         return Ready(file, mimeOf(text))
@@ -49,33 +55,9 @@ internal object SubtitleFiles {
         else -> bytes
     }
 
-    /** UTF-8 (or UTF-16 with its mark) when it reads cleanly, else the Windows code page its language used. */
-    internal fun decode(bytes: ByteArray, lang: String): String {
-        if (bytes.size >= 2 && (bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte() || bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()))
-            return String(bytes, Charsets.UTF_16)
-        val utf8 = try {
-            Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString()
-        } catch (e: CharacterCodingException) { null }
-        return (utf8 ?: String(bytes, legacy(lang))).removePrefix("\uFEFF")
-    }
-
-    // ponytail: by language, not by reading the bytes (no detector library); right for the files add-ons serve.
-    private fun legacy(lang: String): Charset = Charset.forName(when (Languages.code(lang)?.let(Languages::base)) {
-        "ar", "fa", "ur" -> "windows-1256"
-        "ru", "uk", "bg", "sr", "mk", "be" -> "windows-1251"
-        "pl", "cs", "sk", "hu", "ro", "hr", "sl", "bs", "sq" -> "windows-1250"
-        "el" -> "windows-1253"
-        "tr", "az" -> "windows-1254"
-        "he", "yi" -> "windows-1255"
-        "lt", "lv", "et" -> "windows-1257"
-        "vi" -> "windows-1258"
-        "th" -> "TIS-620"
-        "zh" -> "GBK"
-        "ja" -> "Shift_JIS"
-        "ko" -> "EUC-KR"
-        else -> "windows-1252"
-    })
+    /** Full Unicode / legacy-charset decoding via SubtitleDecoder. */
+    internal fun decode(bytes: ByteArray, lang: String, sencHint: String? = null): String =
+        SubtitleDecoder.decode(bytes, lang, sencHint)
 
     internal fun mimeOf(text: String): String = text.trimStart().let {
         when {

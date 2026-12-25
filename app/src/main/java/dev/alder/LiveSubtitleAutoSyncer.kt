@@ -54,6 +54,13 @@ class LiveSubtitleAutoSyncer {
         private set
 
     @Volatile
+    var manualDelayMs: Long = 0L
+        private set
+
+    val totalDelayMs: Long
+        get() = if (userOverrode) manualDelayMs else autoOffsetMs + manualDelayMs
+
+    @Volatile
     var statusText: String = ""
         private set
 
@@ -100,6 +107,7 @@ class LiveSubtitleAutoSyncer {
         userOverrode = false
         currentCacheKey = cacheKey
         autoOffsetMs = initialOffsetMs
+        manualDelayMs = 0L
 
         // Instant 0ms restore from in-process session cache if available
         val cached = if (cacheKey != null) sessionCache[cacheKey] else null
@@ -140,6 +148,7 @@ class LiveSubtitleAutoSyncer {
         currentCacheKey = null
         userOverrode = false
         autoOffsetMs = 0L
+        manualDelayMs = 0L
         statusText = ""
     }
 
@@ -165,8 +174,54 @@ class LiveSubtitleAutoSyncer {
         driftSlope = 0.0
         userOverrode = false
         autoOffsetMs = 0L
+        manualDelayMs = 0L
         statusText = if (hasExternalSub) "Syncing…" else ""
         onSyncUpdated?.invoke(0L, statusText)
+    }
+
+    @Synchronized
+    fun resetToZero() {
+        currentCacheKey?.let { sessionCache.remove(it) }
+        obsCues.clear()
+        prevTop = null
+        locks.clear()
+        vadSamples.clear()
+        vadLastCandMs = null
+        vadLocked = false
+        appliedOffsetMs = 0L
+        provisionalLock = false
+        driftSlope = 0.0
+        driftRefTMs = 0L
+        driftRefOffsetMs = 0L
+        autoOffsetMs = 0L
+        manualDelayMs = 0L
+        userOverrode = true
+        statusText = "Reset (0.0s)"
+        onSyncUpdated?.invoke(0L, statusText)
+    }
+
+    @Synchronized
+    fun setManualDelay(totalMsRaw: Long) {
+        val clamped = totalMsRaw.coerceIn(-360_000L, 360_000L)
+        if (clamped == 0L) {
+            currentCacheKey?.let { sessionCache.remove(it) }
+        }
+        obsCues.clear()
+        prevTop = null
+        locks.clear()
+        vadSamples.clear()
+        vadLastCandMs = null
+        vadLocked = false
+        appliedOffsetMs = clamped
+        provisionalLock = false
+        driftSlope = 0.0
+        driftRefTMs = 0L
+        driftRefOffsetMs = 0L
+        autoOffsetMs = 0L
+        manualDelayMs = clamped
+        userOverrode = true
+        statusText = "Manual: ${"%+.2f".format(java.util.Locale.US, clamped / 1000.0)}s"
+        onSyncUpdated?.invoke(clamped, statusText)
     }
 
     @Synchronized
@@ -246,15 +301,13 @@ class LiveSubtitleAutoSyncer {
         if (vadSamples.size < VAD_MIN_SAMPLES || vadSamples.size % 10 != 0) return null
         val res = findBestOffsetFromVad(vadSamples, extCues) ?: return null
         val early = vadSamples.size < 200
-        val strong = if (early) (res.r >= 0.40 && res.margin >= 0.12) else (res.r >= 0.30 && res.margin >= 0.09)
+        val strong = if (early) (res.r >= 0.45 && res.margin >= 0.14) else (res.r >= 0.34 && res.margin >= 0.11)
         var confirmed = false
-        val minR = if (early) 0.30 else 0.22
-        val minM = if (early) 0.08 else 0.05
-        if (!strong && res.r >= minR && res.margin >= minM) {
+        if (!strong && res.r >= 0.28 && res.margin >= 0.08) {
             val prevCand = vadLastCandMs
-            if (prevCand != null && abs(prevCand - res.offsetMs) <= 450L) {
+            if (prevCand != null && abs(prevCand - res.offsetMs) <= 350L) {
                 confirmed = true
-            } else {
+            } else if (prevCand == null || abs(prevCand - res.offsetMs) > 350L) {
                 vadLastCandMs = res.offsetMs
             }
         }
@@ -264,7 +317,9 @@ class LiveSubtitleAutoSyncer {
         val finalOffset = if (abs(res.offsetMs) >= MIN_APPLY_OFFSET_MS) res.offsetMs else 0L
         appliedOffsetMs = finalOffset
         autoOffsetMs = finalOffset
-        currentCacheKey?.let { sessionCache[it] = CachedSync(finalOffset, 0.0, posMs) }
+        if (res.r >= 0.40 && res.margin >= 0.12) {
+            currentCacheKey?.let { sessionCache[it] = CachedSync(finalOffset, 0.0, posMs) }
+        }
         statusText = if (finalOffset == 0L) {
             "Auto-Sync: in sync"
         } else {
@@ -275,13 +330,13 @@ class LiveSubtitleAutoSyncer {
     }
 
     @Synchronized
-    fun activeLinesAt(mediaPosMs: Long, manualDelayMs: Long = 0L): List<String> {
+    fun activeLinesAt(mediaPosMs: Long, extraManualMs: Long = 0L): List<String> {
         if (!hasExternalSub || extCues.isEmpty()) return emptyList()
-        var effectiveAuto = autoOffsetMs
+        var effectiveOffset = totalDelayMs
         if (!userOverrode && abs(driftSlope) >= 0.008 && driftRefTMs > 0L) {
-            effectiveAuto = driftRefOffsetMs + ((mediaPosMs - driftRefTMs) * driftSlope).roundToLong()
+            effectiveOffset = (driftRefOffsetMs + ((mediaPosMs - driftRefTMs) * driftSlope).roundToLong()) + manualDelayMs
         }
-        val targetMs = mediaPosMs - effectiveAuto - manualDelayMs
+        val targetMs = mediaPosMs - effectiveOffset - extraManualMs
         if (targetMs < 0L) return emptyList()
 
         var lo = 0
@@ -761,48 +816,59 @@ class LiveSubtitleAutoSyncer {
             if (t1 - t0 < 13_000L) return null
 
             val dbs = DoubleArray(n) { samples[it].db }.apply { sort() }
-            val p20 = dbs[max(0, floor(n * 0.20).toInt())]
+            val p25 = dbs[max(0, floor(n * 0.25).toInt())]
             val p85 = dbs[min(n - 1, floor(n * 0.85).toInt())]
-            val dr = p85 - p20
+            val dr = p85 - p25
             if (dr < 6.0) return null
-            val thr = max(-48.0, p20 + 0.42 * dr)
 
             val gridLen = ((t1 - t0) / VAD_STEP_MS).toInt() + 1
             if (gridLen !in 120..450) return null
-            val aRaw = ByteArray(gridLen)
+            val aRaw = DoubleArray(gridLen)
             for (s in samples) {
                 val g = ((s.tMs - t0 + VAD_STEP_MS / 2L) / VAD_STEP_MS).toInt()
-                if (g in 0 until gridLen && s.db >= thr) aRaw[g] = 1
+                if (g in 0 until gridLen) {
+                    val norm = ((s.db - p25) / dr).coerceIn(0.0, 1.0)
+                    if (norm > aRaw[g]) aRaw[g] = norm
+                }
             }
 
-            val a = ByteArray(gridLen)
+            val a = DoubleArray(gridLen)
             var sumA = 0.0
-            for (g in 0 until gridLen) {
-                var cnt = 0
-                for (d in -1..1) {
-                    val idx = g + d
-                    if (idx in 0 until gridLen && aRaw[idx].toInt() == 1) cnt++
-                }
-                if (cnt >= 2) {
-                    a[g] = 1
-                    sumA += 1.0
-                }
-            }
-            val fracA = sumA / gridLen
-            if (fracA < 0.14 || fracA > 0.85) return null
+            var sumA2 = 0.0
+            var activeBins = 0
             var bursts = 0
             var firstSp = -1
             var lastSp = -1
+            var prevOn = false
             for (g in 0 until gridLen) {
-                if (a[g].toInt() == 1) {
+                var acc = 0.0
+                var wsum = 0.0
+                for (d in -1..1) {
+                    val idx = g + d
+                    if (idx in 0 until gridLen) {
+                        val w = if (d == 0) 2.0 else 1.0
+                        acc += w * aRaw[idx]
+                        wsum += w
+                    }
+                }
+                val v = acc / wsum
+                a[g] = v
+                sumA += v
+                sumA2 += v * v
+                val isOn = v >= 0.42
+                if (isOn) {
+                    activeBins++
                     if (firstSp < 0) firstSp = g
                     lastSp = g
-                    if (g == 0 || a[g - 1].toInt() == 0) bursts++
+                    if (!prevOn) bursts++
                 }
+                prevOn = isOn
             }
-            if (bursts < 4 || firstSp < 0 || (lastSp - firstSp) * VAD_STEP_MS < 9_500L) return null
-            val varA = sumA - (sumA * sumA) / gridLen
-            if (varA < 1.0) return null
+            val fracA = activeBins.toDouble() / gridLen
+            if (fracA < 0.14 || fracA > 0.85) return null
+            if (bursts < 5 || firstSp < 0 || (lastSp - firstSp) * VAD_STEP_MS < 11_000L) return null
+            val varA = sumA2 - (sumA * sumA) / gridLen
+            if (varA < 0.8) return null
 
             val kOrigin = t0 - VAD_MAX_SHIFT_MS
             val padSteps = ((VAD_MAX_SHIFT_MS * 2L) / VAD_STEP_MS).toInt()
@@ -826,9 +892,9 @@ class LiveSubtitleAutoSyncer {
                 if (base < 0 || base + gridLen > kLen) return -1.0
                 val sumK = (kPref[base + gridLen] - kPref[base]).toDouble()
                 if (sumK < 8.0 || sumK > gridLen - 8.0) return -1.0
-                var dot = 0
+                var dot = 0.0
                 for (g in 0 until gridLen) {
-                    if (a[g].toInt() == 1 && kGrid[base + g].toInt() == 1) dot++
+                    if (kGrid[base + g].toInt() == 1) dot += a[g]
                 }
                 val cov = dot - (sumA * sumK) / gridLen
                 val varK = sumK - (sumK * sumK) / gridLen

@@ -273,4 +273,10 @@
     <string name="settings_auto_switch_buffer_desc">Switch to the next stream after 3 rebuffers in 45 seconds</string>
     <string name="player_switching_stream">Heavy buffering — switching stream…</string>
     <string name="player_heavy_buffering">Stream is buffering heavily — try another source</string>
+    <string name="player_sub_delay">Subtitle delay</string>
+    <string name="player_sub_auto_sync">Auto</string>
+    <string name="player_sub_reset">Reset</string>
+    <string name="player_sub_delay_type_title">Set Subtitle Delay (seconds)</string>
+    <string name="player_sub_delay_type_hint">e.g. -2.5, +10.3, or 0</string>
+    <string name="player_sub_delay_apply">Apply</string>
 </resources>
