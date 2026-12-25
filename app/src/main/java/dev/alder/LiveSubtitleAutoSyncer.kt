@@ -466,7 +466,7 @@ class LiveSubtitleAutoSyncer {
             }
 
             if (cues.isEmpty()) {
-                val lines = content.lines()
+                val lines = SubtitleFiles.sanitizeSrtVtt(content).lines()
                 var i = 0
                 while (i < lines.size) {
                     val line = lines[i]

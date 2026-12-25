@@ -36,4 +36,15 @@ class SubtitleFilesTest {
         assertEquals(MimeTypes.TEXT_VTT, SubtitleFiles.mimeOf("WEBVTT\n\n00:01.000 --> 00:02.000\nHi"))
         assertEquals(MimeTypes.TEXT_SSA, SubtitleFiles.mimeOf("[Script Info]\nTitle: x\n[Events]\n"))
     }
+
+    @Test fun sanitizesGluedAndMalformedTimestamps() {
+        val glued = "476\n00:38:05,766 --> 00:38:08,401\n묻지도 마십쇼00:39:09,664 --> 00:39:13,133기다려봐\n"
+        val fixed = SubtitleFiles.sanitizeSrtVtt(glued)
+        assert(fixed.contains("묻지도 마십쇼\n\n00:39:09,664 --> 00:39:13,133\n기다려봐"))
+
+        val badArrow = "1\n42:00.1 >>> 42:02.1\nHello world\n"
+        val fixedArrow = SubtitleFiles.sanitizeSrtVtt(badArrow)
+        assert(fixedArrow.contains("00:42:00,100 --> 00:42:02,100\nHello world"))
+        assert(!fixedArrow.contains(">>>"))
+    }
 }

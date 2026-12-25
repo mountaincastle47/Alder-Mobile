@@ -823,10 +823,14 @@ class PlayerActivity : AppCompatActivity() {
                         if (remembered == "off" || !Settings.subtitles(this@PlayerActivity)) {
                             autoAppliedTitleSub = true
                         } else {
-                            val activeEmbLang = currentTracksState.groups
-                                .firstOrNull { it.type == C.TRACK_TYPE_TEXT && it.isSelected }
-                                ?.getTrackFormat(0)
-                                ?.language
+                            val activeEmbLang = if (remembered != null) {
+                                null
+                            } else {
+                                currentTracksState.groups
+                                    .firstOrNull { it.type == C.TRACK_TYPE_TEXT && it.isSelected }
+                                    ?.getTrackFormat(0)
+                                    ?.language
+                            }
                             val grp = SmartSubtitlePicker.pickAutoSubtitleGroup(
                                 langGroups = SmartSubtitlePicker.groupByLanguage(subs, wantSubsCsv),
                                 preferredLangsCsv = wantSubsCsv,
