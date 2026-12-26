@@ -16,6 +16,12 @@ Write each entry the way you would advertise it to a viewer on the sofa:
 Put changes that are not released under `## Unreleased`. Before each release, read all of `## Unreleased` again and rewrite
 each entry that does not follow these rules. Then rename that heading to the version number.
 
+## 1.5.29
+
+### Fixes
+
+- **High-precision auto-subtitle sync.** Upgraded to 50ms (20Hz) monotonic `SpeechVadAudioProcessor` with AudioSink lead anchoring, speech-onset-weighted F1 + weighted-median onset residual polish (`±10ms`), provisional-cue lock protection, full-cue `±360s` reference search, `80ms` dead-zone, and cache v2 with live verification.
+
 ## 1.5
 
 ### New

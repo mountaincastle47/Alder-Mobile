@@ -16,7 +16,7 @@ class SpeechVadAudioProcessorTest {
         vad.configure(AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_16BIT))
         val rmsValues = mutableListOf<Double>()
         vad.enabled = true
-        vad.onRmsWindow = { rmsValues += it }
+        vad.onRmsWindow = { _, db -> rmsValues += db }
 
         val frames = 9_600 // 200ms -> 2 windows
         val input = ByteBuffer.allocateDirect(frames * 4).order(ByteOrder.LITTLE_ENDIAN)
@@ -40,7 +40,7 @@ class SpeechVadAudioProcessorTest {
 
         // Now verify 50Hz sub-bass is strongly attenuated compared to 1kHz speech band
         val bassRms = mutableListOf<Double>()
-        vad.onRmsWindow = { bassRms += it }
+        vad.onRmsWindow = { _, db -> bassRms += db }
         val bass = ByteBuffer.allocateDirect(frames * 4).order(ByteOrder.LITTLE_ENDIAN)
         for (i in 0 until frames) {
             val s = (sin(2.0 * PI * 50.0 * i / 48_000.0) * 16_000.0).toInt().toShort()

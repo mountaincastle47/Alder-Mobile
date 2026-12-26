@@ -166,6 +166,8 @@ class PlayerActivity : AppCompatActivity() {
     private val liveAutoSyncer = LiveSubtitleAutoSyncer()
     @Volatile
     private var lastKnownPosMs: Long = 0L
+    @Volatile private var vadAnchorPosMs: Long = -1L
+    @Volatile private var vadLastElapsedMs: Long = -1L
     private var activeEmbCueStartMs: Long = -1L
     private var activeEmbCueText: String = ""
     private val triedAnchorIds = HashSet<String>()
@@ -364,16 +366,27 @@ class PlayerActivity : AppCompatActivity() {
         dialogueAudioProcessor = processor
 
         val vad = SpeechVadAudioProcessor().apply {
-            onRmsWindow = { db ->
-                liveAutoSyncer.onAudioRms(lastKnownPosMs, db)
+            onRmsWindow = { elapsedAudioMs, db ->
+                val nowPos = lastKnownPosMs
+                val anchor = vadAnchorPosMs
+                val lastEl = vadLastElapsedMs
+                val samplePos = if (anchor < 0L || elapsedAudioMs < lastEl || kotlin.math.abs((anchor + elapsedAudioMs) - (nowPos + 250L)) > 600L) {
+                    val newAnchor = (nowPos + 250L) - elapsedAudioMs
+                    vadAnchorPosMs = newAnchor.coerceAtLeast(0L)
+                    vadAnchorPosMs + elapsedAudioMs
+                } else {
+                    anchor + elapsedAudioMs
+                }
+                vadLastElapsedMs = elapsedAudioMs
+                liveAutoSyncer.onAudioRms(samplePos, db)
             }
         }
         speechVadProcessor = vad
 
         val syncPrefs = getSharedPreferences("alder_sub_sync_cache", MODE_PRIVATE)
-        LiveSubtitleAutoSyncer.importCacheJson(syncPrefs.getString("v1", null))
+        LiveSubtitleAutoSyncer.importCacheJson(syncPrefs.getString("v2", null))
         LiveSubtitleAutoSyncer.onCacheChanged = { json ->
-            syncPrefs.edit().putString("v1", json).apply()
+            syncPrefs.edit().putString("v2", json).apply()
         }
         liveAutoSyncer.onSyncUpdated = { offsetMs, status ->
             if (liveAutoSyncer.embeddedLocked || liveAutoSyncer.appliedOffsetOrNull() != null) {
@@ -512,18 +525,18 @@ class PlayerActivity : AppCompatActivity() {
                 }.joinToString("\n")
                 if (joined.isNotEmpty()) {
                     if (activeEmbCueStartMs >= 0L && joined != activeEmbCueText) {
-                        liveAutoSyncer.onEmbeddedCue(activeEmbCueStartMs, pos)
+                        liveAutoSyncer.onEmbeddedCue(activeEmbCueStartMs, pos, isProvisional = false)
                         activeEmbCueStartMs = pos
                         activeEmbCueText = joined
-                        // Feed provisional start immediately so lock triggers 2-4s earlier!
-                        liveAutoSyncer.onEmbeddedCue(pos, pos + 2_000L)
+                        // Feed provisional start immediately (marked provisional so we never lock on guessed end)
+                        liveAutoSyncer.onEmbeddedCue(pos, pos + 2_000L, isProvisional = true)
                     } else if (activeEmbCueStartMs < 0L) {
                         activeEmbCueStartMs = pos
                         activeEmbCueText = joined
-                        liveAutoSyncer.onEmbeddedCue(pos, pos + 2_000L)
+                        liveAutoSyncer.onEmbeddedCue(pos, pos + 2_000L, isProvisional = true)
                     }
                 } else if (activeEmbCueStartMs >= 0L) {
-                    liveAutoSyncer.onEmbeddedCue(activeEmbCueStartMs, pos)
+                    liveAutoSyncer.onEmbeddedCue(activeEmbCueStartMs, pos, isProvisional = false)
                     activeEmbCueStartMs = -1L
                     activeEmbCueText = ""
                 }
@@ -536,6 +549,8 @@ class PlayerActivity : AppCompatActivity() {
             ) {
                 if (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) {
                     liveAutoSyncer.onSeek()
+                    vadAnchorPosMs = -1L
+                    vadLastElapsedMs = -1L
                     activeEmbCueStartMs = -1L
                     activeEmbCueText = ""
                 }
@@ -749,6 +764,8 @@ class PlayerActivity : AppCompatActivity() {
         extShownSinceAnchor = 0
         lastExtShownText = ""
         val pos = if (::player.isInitialized) player.currentPosition.coerceAtLeast(0L) else 0L
+        vadAnchorPosMs = -1L
+        vadLastElapsedMs = -1L
         val cacheKey = "${currentStream?.url ?: videoId}|${sub.url}"
         liveAutoSyncer.loadExternal(content, cacheKey = cacheKey, curPosMs = pos)
         externalSubActiveState = liveAutoSyncer.hasExternalSub

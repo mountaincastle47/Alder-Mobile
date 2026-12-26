@@ -25,6 +25,7 @@ class LiveSubtitleAutoSyncer {
         val startMs: Long,
         val endMs: Long,
         val text: String,
+        val isProvisional: Boolean = false,
     )
 
     data class SyncLock(
@@ -92,10 +93,12 @@ class LiveSubtitleAutoSyncer {
     private var driftRefOffsetMs: Long = 0L
     private var currentCacheKey: String? = null
 
-    private val vadSamples = ArrayList<VadSample>(380)
+    private val vadSamples = ArrayList<VadSample>(680)
     private var vadLastCandMs: Long? = null
     private var vadLastCandAtMs: Long = 0L
     private var vadLocked: Boolean = false
+    private var vadLockedR: Double = -1.0
+    private var cachedLock: Boolean = false
 
     var onSyncUpdated: ((offsetMs: Long, status: String) -> Unit)? = null
 
@@ -111,6 +114,8 @@ class LiveSubtitleAutoSyncer {
         vadLastCandMs = null
         vadLastCandAtMs = 0L
         vadLocked = false
+        vadLockedR = -1.0
+        cachedLock = false
         appliedOffsetMs = null
         provisionalLock = false
         embeddedLocked = false
@@ -135,7 +140,8 @@ class LiveSubtitleAutoSyncer {
             }
             appliedOffsetMs = d
             autoOffsetMs = d
-            embeddedLocked = true
+            cachedLock = true
+            // Keep embeddedLocked=false so live embedded cues can silently verify/refine stale caches
             statusText = if (abs(d) >= MIN_APPLY_OFFSET_MS) {
                 "Auto-Sync: ${"%+.2f".format(java.util.Locale.US, d / 1000.0)}s"
             } else {
@@ -157,6 +163,8 @@ class LiveSubtitleAutoSyncer {
         vadLastCandMs = null
         vadLastCandAtMs = 0L
         vadLocked = false
+        vadLockedR = -1.0
+        cachedLock = false
         appliedOffsetMs = null
         provisionalLock = false
         embeddedLocked = false
@@ -190,6 +198,8 @@ class LiveSubtitleAutoSyncer {
         vadLastCandMs = null
         vadLastCandAtMs = 0L
         vadLocked = false
+        vadLockedR = -1.0
+        cachedLock = false
         appliedOffsetMs = null
         provisionalLock = false
         embeddedLocked = false
@@ -258,10 +268,11 @@ class LiveSubtitleAutoSyncer {
 
     /**
      * Feed an observed embedded cue interval (in media PTS ms).
-     * Supports immediate provisional feeding on cue start (with endMs updated when the cue ends).
+     * When [isProvisional] is true, the end time is only a placeholder estimate until the cue closes;
+     * we never lock solely on guessed provisional end times.
      */
     @Synchronized
-    fun onEmbeddedCue(startMs: Long, endMsRaw: Long): SyncLock? {
+    fun onEmbeddedCue(startMs: Long, endMsRaw: Long, isProvisional: Boolean = false): SyncLock? {
         if (!hasExternalSub || userOverrode || extCues.size < 5) return null
         if (startMs < 0L) return null
         val endMs = if (endMsRaw > startMs + 80L) endMsRaw else startMs + 1_800L
@@ -270,8 +281,9 @@ class LiveSubtitleAutoSyncer {
         var updatedExisting = false
         for (i in (obsCues.size - 1) downTo max(0, obsCues.size - 4)) {
             if (abs(obsCues[i].startMs - startMs) < 80L) {
-                if (abs(endMs - obsCues[i].endMs) >= 120L) {
-                    obsCues[i] = obsCues[i].copy(endMs = endMs)
+                val prev = obsCues[i]
+                if ((prev.isProvisional && !isProvisional) || abs(endMs - prev.endMs) >= 120L) {
+                    obsCues[i] = prev.copy(endMs = endMs, isProvisional = isProvisional)
                     updatedExisting = true
                     break
                 }
@@ -287,13 +299,14 @@ class LiveSubtitleAutoSyncer {
                     prevTop = null
                 }
             }
-            obsCues.add(Cue(startMs, endMs, ""))
+            obsCues.add(Cue(startMs, endMs, "", isProvisional = isProvisional))
             if (obsCues.size > MAX_OBS_CUES) {
                 obsCues.removeAt(0)
             }
         }
 
-        if (obsCues.size < MIN_OBS_CUES) return null
+        val completedCount = obsCues.count { !it.isProvisional }
+        if (obsCues.size < MIN_OBS_CUES || (isProvisional && obsCues.size < 3) || completedCount < 2) return null
         val holder = arrayOf(prevTop)
         val lock = findBestOffsetFromCues(obsCues, extCues, appliedOffsetMs, holder)
         prevTop = holder[0]
@@ -302,8 +315,8 @@ class LiveSubtitleAutoSyncer {
     }
 
     /**
-     * Feed a 10Hz audio RMS dB measurement when no embedded text track is available.
-     * Evaluates every 1.0s once 14s collected (~2x faster lock).
+     * Feed a 20Hz (50ms) audio RMS dB measurement when no embedded text track is available.
+     * Supports 2-stage progressive refinement (fast lock at ~10-12s, silent refinement if r improves >= 0.08).
      */
     @Synchronized
     fun onAudioRms(posMs: Long, rmsDbRaw: Double): SyncLock? {
@@ -325,7 +338,7 @@ class LiveSubtitleAutoSyncer {
             vadSamples.removeAt(0)
         }
 
-        if (vadSamples.size < VAD_MIN_SAMPLES || vadSamples.size % 5 != 0) return null
+        if (vadSamples.size < VAD_MIN_SAMPLES || vadSamples.size % 10 != 0) return null
         val res = findBestOffsetFromVad(vadSamples, extCues) ?: return null
         val nS = vadSamples.size
         val strong: Boolean
@@ -333,25 +346,25 @@ class LiveSubtitleAutoSyncer {
         val candM: Double
         val candDt: Long
         when {
-            nS < 120 -> {
-                strong = res.r >= 0.58 && res.margin >= 0.18
-                candR = 0.44; candM = 0.14; candDt = 1_400L
+            nS < 240 -> {
+                strong = res.r >= 0.56 && res.margin >= 0.16
+                candR = 0.42; candM = 0.12; candDt = 1_200L
             }
-            nS < 180 -> {
-                strong = res.r >= 0.42 && res.margin >= 0.13
-                candR = 0.34; candM = 0.10; candDt = 1_000L
+            nS < 360 -> {
+                strong = res.r >= 0.40 && res.margin >= 0.12
+                candR = 0.32; candM = 0.09; candDt = 1_000L
             }
             else -> {
-                strong = res.r >= 0.32 && res.margin >= 0.10
-                candR = 0.28; candM = 0.08; candDt = 1_400L
+                strong = res.r >= 0.30 && res.margin >= 0.09
+                candR = 0.26; candM = 0.08; candDt = 1_200L
             }
         }
         var confirmed = false
         if (!strong && res.r >= candR && res.margin >= candM) {
             val prevCand = vadLastCandMs
-            if (prevCand != null && (posMs - vadLastCandAtMs) >= candDt && abs(prevCand - res.offsetMs) <= 350L) {
+            if (prevCand != null && (posMs - vadLastCandAtMs) >= candDt && abs(prevCand - res.offsetMs) <= 300L) {
                 confirmed = true
-            } else if (prevCand == null || abs(prevCand - res.offsetMs) > 350L) {
+            } else if (prevCand == null || abs(prevCand - res.offsetMs) > 300L) {
                 vadLastCandMs = res.offsetMs
                 vadLastCandAtMs = posMs
             }
@@ -361,10 +374,16 @@ class LiveSubtitleAutoSyncer {
         }
         if (!strong && !confirmed) return null
 
-        vadLocked = true
+        val isFinal = nS >= 440 || (res.r >= 0.58 && res.margin >= 0.16)
+        val shouldUpdate = appliedOffsetMs == null ||
+            (res.r >= vadLockedR + 0.08 && abs(res.offsetMs - (appliedOffsetMs ?: 0L)) >= MIN_APPLY_OFFSET_MS)
+        if (isFinal) vadLocked = true
+        if (!shouldUpdate) return null
+
         val finalOffset = if (abs(res.offsetMs) >= MIN_APPLY_OFFSET_MS) res.offsetMs else 0L
         appliedOffsetMs = finalOffset
         autoOffsetMs = finalOffset
+        vadLockedR = res.r
         if (res.r >= 0.40 && res.margin >= 0.12) {
             currentCacheKey?.let {
                 sessionCache[it] = CachedSync(finalOffset, 0.0, posMs, System.currentTimeMillis())
@@ -437,8 +456,8 @@ class LiveSubtitleAutoSyncer {
         }
 
         val cur = appliedOffsetMs
-        val isProv = lock.cueCount == 2
-        embeddedLocked = true
+        val isProv = lock.cueCount == 2 || obsCues.any { it.isProvisional }
+        if (!isProv && lock.cueCount >= 4) embeddedLocked = true
         vadLocked = true
         if (cur == null) {
             val chosen = if (abs(lock.offsetMs) < MIN_APPLY_OFFSET_MS) 0L else lock.offsetMs
@@ -458,21 +477,25 @@ class LiveSubtitleAutoSyncer {
             }
             onSyncUpdated?.invoke(chosen, statusText)
             return lock.copy(offsetMs = chosen)
-        } else if (abs(lock.offsetMs - cur) >= UPDATE_HYSTERESIS_MS || (provisionalLock && !isProv)) {
-            provisionalLock = isProv
-            if (abs(lock.offsetMs - cur) >= UPDATE_HYSTERESIS_MS) {
-                appliedOffsetMs = lock.offsetMs
-                autoOffsetMs = lock.offsetMs
-                statusText = "Auto-Sync: ${"%+.2f".format(java.util.Locale.US, lock.offsetMs / 1000.0)}s"
-                onSyncUpdated?.invoke(lock.offsetMs, statusText)
-            }
-            if (!isProv) {
-                currentCacheKey?.let {
-                    sessionCache[it] = CachedSync(autoOffsetMs, driftSlope, tMid, System.currentTimeMillis())
-                    notifyCacheChanged()
+        } else {
+            val minShift = if (cachedLock) 120L else UPDATE_HYSTERESIS_MS
+            if (abs(lock.offsetMs - cur) >= minShift || (provisionalLock && !isProv)) {
+                provisionalLock = isProv
+                if (abs(lock.offsetMs - cur) >= minShift) {
+                    cachedLock = false
+                    appliedOffsetMs = lock.offsetMs
+                    autoOffsetMs = lock.offsetMs
+                    statusText = "Auto-Sync: ${"%+.2f".format(java.util.Locale.US, lock.offsetMs / 1000.0)}s"
+                    onSyncUpdated?.invoke(lock.offsetMs, statusText)
                 }
+                if (!isProv) {
+                    currentCacheKey?.let {
+                        sessionCache[it] = CachedSync(autoOffsetMs, driftSlope, tMid, System.currentTimeMillis())
+                        notifyCacheChanged()
+                    }
+                }
+                return lock.copy(offsetMs = autoOffsetMs)
             }
-            return lock.copy(offsetMs = autoOffsetMs)
         }
         return null
     }
@@ -482,13 +505,13 @@ class LiveSubtitleAutoSyncer {
         private const val EMB_MAX_SHIFT_MS = 360_000L
         private const val VAD_MAX_SHIFT_MS = 120_000L
         private const val HIST_BIN_MS = 100L
-        private const val MIN_APPLY_OFFSET_MS = 280L
-        private const val UPDATE_HYSTERESIS_MS = 300L
+        private const val MIN_APPLY_OFFSET_MS = 80L
+        private const val UPDATE_HYSTERESIS_MS = 60L
         private const val MAX_OBS_CUES = 18
         private const val MIN_OBS_CUES = 2
-        private const val VAD_STEP_MS = 100L
-        private const val VAD_MIN_SAMPLES = 100
-        private const val VAD_MAX_SAMPLES = 320
+        private const val VAD_STEP_MS = 50L
+        private const val VAD_MIN_SAMPLES = 200
+        private const val VAD_MAX_SAMPLES = 600
         private const val MAX_CACHE_ENTRIES = 120
 
         private val sessionCache = java.util.concurrent.ConcurrentHashMap<String, CachedSync>()
@@ -715,10 +738,15 @@ class LiveSubtitleAutoSyncer {
             val f1 = (2.0 * overlap.toDouble()) / ((obsTotal + kTotal).toDouble() + 1e-6)
 
             var startSum = 0.0
+            var startW = 0.0
             var endSum = 0.0
+            var endCount = 0
             var kIdx = 0
             val kn = kStarts.size
-            for (o in obsCues) {
+            for (oi in obsCues.indices) {
+                val o = obsCues[oi]
+                val isTurn = oi == 0 || (o.startMs - obsCues[oi - 1].endMs) >= 400L
+                val w = if (isTurn) 2.0 else 1.0
                 val es = o.startMs
                 val ee = o.endMs
                 while (kIdx + 1 < kn && kStarts[kIdx + 1] < es) kIdx++
@@ -730,11 +758,60 @@ class LiveSubtitleAutoSyncer {
                     bestS = min(bestS, abs(es - kStarts[kk]))
                     bestE = min(bestE, abs(ee - kEnds[kk]))
                 }
-                if (bestS < 420L) startSum += 1.0 - (bestS.toDouble() / 420.0)
-                if (bestE < 480L) endSum += 1.0 - (bestE.toDouble() / 480.0)
+                if (bestS < 450L) startSum += w * (1.0 - (bestS.toDouble() / 450.0))
+                startW += w
+                if (!o.isProvisional) {
+                    if (bestE < 480L) endSum += 1.0 - (bestE.toDouble() / 480.0)
+                    endCount++
+                }
             }
-            val edgeMatch = (0.68 * startSum + 0.32 * endSum) / obsCues.size.toDouble()
-            return (0.60 * f1 + 0.40 * edgeMatch) to f1
+            val startMatch = if (startW > 0.0) startSum / startW else 0.0
+            val endMatch = if (endCount > 0) endSum / endCount.toDouble() else startMatch
+            val onsetMatch = 0.82 * startMatch + 0.18 * endMatch
+            return (0.50 * f1 + 0.50 * onsetMatch) to f1
+        }
+
+        private fun refineOffsetWeightedMedian(obsCues: List<Cue>, workExt: List<Cue>, baseD: Long): Long {
+            val residuals = ArrayList<Pair<Long, Double>>(obsCues.size)
+            for (oi in obsCues.indices) {
+                val o = obsCues[oi]
+                val isTurn = oi == 0 || (o.startMs - obsCues[oi - 1].endMs) >= 400L
+                val w = if (isTurn) 2.0 else 1.0
+                val targetK = o.startMs - baseD
+                val kLo = lowerBoundCues(workExt, targetK - 600L)
+                var bestErr = Long.MAX_VALUE
+                var bestR = 0L
+                var found = false
+                for (j in kLo until workExt.size) {
+                    val ks = workExt[j].startMs
+                    if (ks > targetK + 600L) break
+                    val r = o.startMs - ks - baseD
+                    val ae = abs(r)
+                    if (ae < bestErr) {
+                        bestErr = ae
+                        bestR = r
+                        found = true
+                    }
+                }
+                if (found && bestErr <= 450L) {
+                    residuals.add(bestR to w)
+                }
+            }
+            if (residuals.size < 2) return baseD
+            residuals.sortBy { it.first }
+            val med = residuals[residuals.size / 2].first
+            val devs = LongArray(residuals.size) { abs(residuals[it].first - med) }.apply { sort() }
+            val mad = devs[devs.size / 2]
+            val thresh = max(80L, (mad * 2.5).roundToLong())
+            val filtered = residuals.filter { abs(it.first - med) <= thresh }
+            val totalW = filtered.sumOf { it.second }
+            if (filtered.isEmpty() || totalW <= 0.0) return baseD
+            var acc = 0.0
+            for ((r, w) in filtered) {
+                acc += w
+                if (acc >= totalW * 0.5) return baseD + r
+            }
+            return baseD + filtered.last().first
         }
 
         fun findBestOffsetFromCues(
@@ -885,8 +962,16 @@ class LiveSubtitleAutoSyncer {
             var fineD = top.d
             var fineSc = top.sc
             var fineF1 = top.f1
+            val medD = refineOffsetWeightedMedian(obsCues, workExt, top.d)
+            val (medSc, medF1) = evaluateOffset(obsCues, obsMerged, obsTotal, winLo, winHi, workExt, medD)
+            if (medSc >= fineSc - 0.015) {
+                fineD = medD
+                fineSc = max(fineSc, medSc)
+                fineF1 = medF1
+            }
+            val polishBase = fineD
             for (step in -2..2) {
-                val d = top.d + step * 10L
+                val d = polishBase + step * 10L
                 val (sc, f1) = evaluateOffset(obsCues, obsMerged, obsTotal, winLo, winHi, workExt, d)
                 if (sc > fineSc) {
                     fineSc = sc
@@ -948,7 +1033,7 @@ class LiveSubtitleAutoSyncer {
             if (dr < 6.0) return null
 
             val gridLen = ((t1 - t0) / VAD_STEP_MS).toInt() + 1
-            if (gridLen !in 90..450) return null
+            if (gridLen !in 180..900) return null
             val aRaw = DoubleArray(gridLen)
             for (s in samples) {
                 val g = ((s.tMs - t0 + VAD_STEP_MS / 2L) / VAD_STEP_MS).toInt()
@@ -977,11 +1062,17 @@ class LiveSubtitleAutoSyncer {
                         wsum += w
                     }
                 }
-                val v = acc / wsum
+                val baseV = acc / wsum
+                var flux = 0.0
+                if (g > 1) {
+                    val diff = baseV - aRaw[g - 2]
+                    if (diff > 0.12) flux = min(0.45, diff * 0.8)
+                }
+                val v = min(1.35, baseV + flux)
                 a[g] = v
                 sumA += v
                 sumA2 += v * v
-                val isOn = v >= 0.42
+                val isOn = baseV >= 0.42
                 if (isOn) {
                     activeBins++
                     if (firstSp < 0) firstSp = g
@@ -991,15 +1082,16 @@ class LiveSubtitleAutoSyncer {
                 prevOn = isOn
             }
             val fracA = activeBins.toDouble() / gridLen
-            if (fracA < 0.14 || fracA > 0.85) return null
+            if (fracA < 0.12 || fracA > 0.88) return null
             if (bursts < 4 || firstSp < 0 || (lastSp - firstSp) * VAD_STEP_MS < 8_000L) return null
             val varA = sumA2 - (sumA * sumA) / gridLen
-            if (varA < 0.8) return null
+            if (varA < 1.2) return null
 
             val kOrigin = t0 - VAD_MAX_SHIFT_MS
             val padSteps = ((VAD_MAX_SHIFT_MS * 2L) / VAD_STEP_MS).toInt()
             val kLen = gridLen + padSteps + 4
-            val kGrid = ByteArray(kLen)
+            val kGrid = FloatArray(kLen)
+            val onsetSteps = (300L / VAD_STEP_MS).toInt()
             val startI = lowerBoundCues(extCues, kOrigin - 25_000L)
             val kEndTime = t1 + VAD_MAX_SHIFT_MS + 2_000L
             for (i in startI until extCues.size) {
@@ -1007,24 +1099,33 @@ class LiveSubtitleAutoSyncer {
                 if (c.startMs > kEndTime) break
                 val g1 = max(0, ((c.startMs - kOrigin) / VAD_STEP_MS).toInt())
                 val g2 = min(kLen - 1, ((c.endMs - kOrigin) / VAD_STEP_MS).toInt())
-                for (g in g1..g2) kGrid[g] = 1
+                val gOn = min(g2, g1 + onsetSteps - 1)
+                for (g in g1..gOn) kGrid[g] = 1.5f
+                for (g in (gOn + 1)..g2) kGrid[g] = 1.0f
             }
-            val kPref = IntArray(kLen + 1)
-            for (i in 0 until kLen) kPref[i + 1] = kPref[i] + kGrid[i].toInt()
+            val kPref = DoubleArray(kLen + 1)
+            val k2Pref = DoubleArray(kLen + 1)
+            for (i in 0 until kLen) {
+                val kv = kGrid[i].toDouble()
+                kPref[i + 1] = kPref[i] + kv
+                k2Pref[i + 1] = k2Pref[i] + kv * kv
+            }
 
             val maxLag = (VAD_MAX_SHIFT_MS / VAD_STEP_MS).toInt()
             fun corrAt(lag: Int): Double {
                 val base = maxLag - lag
                 if (base < 0 || base + gridLen > kLen) return -1.0
-                val sumK = (kPref[base + gridLen] - kPref[base]).toDouble()
-                if (sumK < 8.0 || sumK > gridLen - 8.0) return -1.0
+                val sumK = kPref[base + gridLen] - kPref[base]
+                if (sumK < 12.0) return -1.0
+                val sumK2 = k2Pref[base + gridLen] - k2Pref[base]
+                val varK = sumK2 - (sumK * sumK) / gridLen
+                if (varK < 1.5) return -1.0
                 var dot = 0.0
                 for (g in 0 until gridLen) {
-                    if (kGrid[base + g].toInt() == 1) dot += a[g]
+                    val kv = kGrid[base + g]
+                    if (kv > 0f) dot += a[g] * kv.toDouble()
                 }
                 val cov = dot - (sumA * sumK) / gridLen
-                val varK = sumK - (sumK * sumK) / gridLen
-                if (varK < 1.0) return -1.0
                 return cov / sqrt(varA * varK)
             }
 
@@ -1035,12 +1136,12 @@ class LiveSubtitleAutoSyncer {
                 val r = corrAt(lag)
                 scores[lag] = r
                 coarsePeaks.add(lag to r)
-                lag += 2
+                lag += 4
             }
             coarsePeaks.sortByDescending { it.second }
             val topLags = ArrayList<Int>(3)
             for ((cl, _) in coarsePeaks) {
-                if (topLags.none { abs(it - cl) < 20 }) {
+                if (topLags.none { abs(it - cl) < 40 }) {
                     topLags.add(cl)
                     if (topLags.size >= 3) break
                 }
@@ -1048,7 +1149,7 @@ class LiveSubtitleAutoSyncer {
             var bestR = -1.0
             var bestLag = 0
             for (center in topLags) {
-                for (l in (center - 2)..(center + 2)) {
+                for (l in (center - 4)..(center + 4)) {
                     val r = corrAt(l)
                     if (r > bestR) {
                         bestR = r
@@ -1056,11 +1157,19 @@ class LiveSubtitleAutoSyncer {
                     }
                 }
             }
+            var subLag = bestLag.toDouble()
+            val rPrev = corrAt(bestLag - 1)
+            val rNext = corrAt(bestLag + 1)
+            val denom = rPrev - 2.0 * bestR + rNext
+            if (abs(denom) > 1e-6) {
+                val frac = 0.5 * (rPrev - rNext) / denom
+                if (frac in -0.5..0.5) subLag = bestLag + frac
+            }
             var secondR = -1.0
             for ((l, r) in scores) {
-                if (abs(l - bestLag) >= 20 && r > secondR) secondR = r
+                if (abs(l - bestLag) >= 40 && r > secondR) secondR = r
             }
-            return VadResult(bestLag * VAD_STEP_MS, bestR, secondR, bestR - max(secondR, 0.0))
+            return VadResult((subLag * VAD_STEP_MS).roundToLong(), bestR, secondR, bestR - max(secondR, 0.0))
         }
     }
 }

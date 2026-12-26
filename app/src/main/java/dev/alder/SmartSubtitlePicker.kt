@@ -581,24 +581,65 @@ object SmartSubtitlePicker {
         val f1 = (2.0 * overlap.toDouble()) / ((refTotal + tTotal).toDouble() + 1e-6)
 
         var startSum = 0.0
+        var startW = 0.0
         var rIdx = 0
-        for ((ts, _) in targetScaled) {
+        for (ti in targetScaled.indices) {
+            val ts = targetScaled[ti].first
+            val isTurn = ti == 0 || (ts - targetScaled[ti - 1].second) >= 400L
+            val w = if (isTurn) 2.0 else 1.0
             val s = ts + offsetMs
             while (rIdx + 1 < refStarts.size && refStarts[rIdx + 1] < s) rIdx++
             var bestErr = abs(s - refStarts[rIdx])
             if (rIdx + 1 < refStarts.size) bestErr = minOf(bestErr, abs(s - refStarts[rIdx + 1]))
-            if (bestErr < 450L) startSum += 1.0 - (bestErr.toDouble() / 450.0)
+            if (bestErr < 450L) startSum += w * (1.0 - (bestErr.toDouble() / 450.0))
+            startW += w
         }
-        val startMatch = startSum / targetScaled.size.toDouble()
-        return (0.72 * f1 + 0.28 * startMatch) to f1
+        val startMatch = if (startW > 0.0) startSum / startW else 0.0
+        return (0.50 * f1 + 0.50 * startMatch) to f1
+    }
+
+    private fun refineOffsetWeightedMedianMs(
+        refStarts: LongArray,
+        targetScaled: List<Pair<Long, Long>>,
+        baseOffsetMs: Long,
+    ): Long {
+        if (refStarts.isEmpty() || targetScaled.size < 4) return baseOffsetMs
+        val residuals = ArrayList<Pair<Long, Double>>()
+        var rIdx = 0
+        for (ti in targetScaled.indices) {
+            val ts = targetScaled[ti].first
+            val isTurn = ti == 0 || (ts - targetScaled[ti - 1].second) >= 400L
+            val w = if (isTurn) 2.0 else 1.0
+            val s = ts + baseOffsetMs
+            while (rIdx + 1 < refStarts.size && refStarts[rIdx + 1] < s) rIdx++
+            var bestR = refStarts[rIdx] - s
+            if (rIdx + 1 < refStarts.size) {
+                val r2 = refStarts[rIdx + 1] - s
+                if (abs(r2) < abs(bestR)) bestR = r2
+            }
+            if (abs(bestR) <= 450L) residuals.add(bestR to w)
+        }
+        if (residuals.size < 3) return baseOffsetMs
+        residuals.sortBy { it.first }
+        val med = residuals[residuals.size / 2].first
+        val devs = LongArray(residuals.size) { abs(residuals[it].first - med) }.apply { sort() }
+        val mad = devs[devs.size / 2]
+        val thresh = maxOf(80L, (mad * 2.5).roundToLong())
+        val filtered = residuals.filter { abs(it.first - med) <= thresh }
+        val totalW = filtered.sumOf { it.second }
+        if (filtered.isEmpty() || totalW <= 0.0) return baseOffsetMs
+        var acc = 0.0
+        for ((r, w) in filtered) {
+            acc += w
+            if (acc >= totalW * 0.5) return baseOffsetMs + r
+        }
+        return baseOffsetMs + filtered.last().first
     }
 
     fun autoSyncAgainstReference(targetText: String, refText: String): Triple<Double, Long, String>? {
-        val tRaw = collectCueIntervalsMs(targetText)
-        val rRaw = collectCueIntervalsMs(refText)
-        if (tRaw.size < 8 || rRaw.size < 8) return null
-        val tCues = subsampleCues(tRaw, 450)
-        val rCues = subsampleCues(rRaw, 450)
+        val tCues = collectCueIntervalsMs(targetText)
+        val rCues = collectCueIntervalsMs(refText)
+        if (tCues.size < 8 || rCues.size < 8) return null
         val (rMerged, rTotal) = mergeIntervalsMs(rCues)
         if (rTotal < 4_000L) return null
         val rStarts = LongArray(rCues.size) { rCues[it].first }
@@ -610,7 +651,7 @@ object SmartSubtitlePicker {
             (25.0 / 24.0) to "25→24fps",
             (24.0 / 25.0) to "24→25fps",
         )
-        val maxShift = 180_000L
+        val maxShift = 360_000L
         val binMs = 100L
         val numBins = ((maxShift * 2L) / binMs).toInt() + 1
 
@@ -711,8 +752,16 @@ object SmartSubtitlePicker {
                 var locSc = best.second
                 var locF1 = best.third
                 var locD = best.first
+                val medD = refineOffsetWeightedMedianMs(rStarts, tScaled, locD)
+                val (medSc, medF1) = speechF1ScoreMs(rMerged, rTotal, rStarts, tScaled, medD)
+                if (medSc >= locSc - 0.015) {
+                    locD = medD
+                    locSc = maxOf(locSc, medSc)
+                    locF1 = medF1
+                }
+                val polishBase = locD
                 for (step in -2..2) {
-                    val d = best.first + step * 10L
+                    val d = polishBase + step * 10L
                     val (sc, f1) = speechF1ScoreMs(rMerged, rTotal, rStarts, tScaled, d)
                     if (sc > locSc) { locSc = sc; locF1 = f1; locD = d }
                 }
@@ -740,7 +789,7 @@ object SmartSubtitlePicker {
         if (!strong && !normal) return null
 
         val scaleChanged = abs(bestScale - 1.0) > 0.005
-        val offsetChanged = abs(bestOffsetMs) >= 300L
+        val offsetChanged = abs(bestOffsetMs) >= 80L
         if (!scaleChanged && !offsetChanged) return null
 
         val note = when {

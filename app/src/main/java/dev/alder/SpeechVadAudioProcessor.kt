@@ -12,8 +12,9 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * 100% transparent pass-through AudioProcessor that computes 100ms speech-band (300Hz–3400Hz)
+ * 100% transparent pass-through AudioProcessor that computes 50ms (20Hz) speech-band (300Hz–3400Hz)
  * dialogue-isolated RMS energy (dBFS) when live Audio-VAD subtitle auto-sync is active.
+ * Emits monotonic elapsed audio time `(windowIndex * 50ms)` to eliminate UI-thread polling jitter.
  * On 5.1/7.1 surround tracks it isolates the center (FC) channel against FL/FR music/effects;
  * on stereo tracks it uses Mid-Side suppression. The output audio buffer is bit-identical.
  */
@@ -24,13 +25,14 @@ class SpeechVadAudioProcessor : BaseAudioProcessor() {
     var enabled: Boolean = false
 
     @Volatile
-    var onRmsWindow: ((rmsDb: Double) -> Unit)? = null
+    var onRmsWindow: ((elapsedAudioMs: Long, rmsDb: Double) -> Unit)? = null
 
     private var sampleRate = 48_000
     private var channels = 2
     private var accumSq = 0.0
     private var accumCount = 0L
-    private var windowFrames = 4_800L
+    private var windowFrames = 2_400L
+    private var windowIndex = 0L
 
     // Zero-allocation 2nd-order biquad cascade (HPF 300Hz + LPF 3400Hz) for speech band
     private var hpB0 = 1.0; private var hpB1 = 0.0; private var hpB2 = 0.0; private var hpA1 = 0.0; private var hpA2 = 0.0
@@ -83,11 +85,12 @@ class SpeechVadAudioProcessor : BaseAudioProcessor() {
         }
         sampleRate = inputAudioFormat.sampleRate
         channels = inputAudioFormat.channelCount.coerceAtLeast(1)
-        windowFrames = (sampleRate / 10L).coerceAtLeast(800L)
+        windowFrames = (sampleRate / 20L).coerceAtLeast(400L)
         computeFilters(sampleRate)
         resetFilterState()
         accumSq = 0.0
         accumCount = 0L
+        windowIndex = 0L
         return inputAudioFormat
     }
 
@@ -130,9 +133,11 @@ class SpeechVadAudioProcessor : BaseAudioProcessor() {
                 if (accumCount >= windowFrames) {
                     val rms = sqrt(accumSq / accumCount.toDouble())
                     val db = if (rms > 1e-6) 20.0 * log10(rms) else -80.0
+                    val elapsedMs = windowIndex * 50L
+                    windowIndex++
                     accumSq = 0.0
                     accumCount = 0L
-                    cb(db)
+                    cb(elapsedMs, db)
                 }
                 i += frameBytes
             }
@@ -154,6 +159,7 @@ class SpeechVadAudioProcessor : BaseAudioProcessor() {
     override fun onFlush() {
         accumSq = 0.0
         accumCount = 0L
+        windowIndex = 0L
         resetFilterState()
     }
 }

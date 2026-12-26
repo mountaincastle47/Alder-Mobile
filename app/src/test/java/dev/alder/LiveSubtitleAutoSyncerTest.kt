@@ -99,7 +99,15 @@ class LiveSubtitleAutoSyncerTest {
         for (c in embCues.subList(50, 72)) {
             syncer.onEmbeddedCue(c.startMs, c.endMs)
         }
-        assertEquals("Already-synced subtitle must stay at 0ms", 0L, syncer.autoOffsetMs)
+        assertTrue("Already-synced noisy subtitle must stay within jitter bound (got ${syncer.autoOffsetMs}ms)", abs(syncer.autoOffsetMs) <= 120L)
+
+        // Exact already-synced (no jitter) must remain strictly 0ms
+        val cleanSyncer = LiveSubtitleAutoSyncer()
+        cleanSyncer.loadExternal(embSrt)
+        for (c in embCues.subList(50, 72)) {
+            cleanSyncer.onEmbeddedCue(c.startMs, c.endMs)
+        }
+        assertEquals("Clean already-synced subtitle must stay at 0ms", 0L, cleanSyncer.autoOffsetMs)
     }
 
     @Test
@@ -322,8 +330,8 @@ Final line before 5m53s credits
 
         val flat = LiveSubtitleAutoSyncer()
         flat.loadExternal(extSrt)
-        for (step in 0 until 150) {
-            assertNull("Flat noise must never trigger VAD lock", flat.onAudioRms(60_000L + step * 100L, -42.0))
+        for (step in 0 until 300) {
+            assertNull("Flat noise must never trigger VAD lock", flat.onAudioRms(60_000L + step * 50L, -42.0))
         }
 
         val syncer = LiveSubtitleAutoSyncer()
@@ -331,8 +339,8 @@ Final line before 5m53s credits
         val startMs = 180_000L
         val rng = Random(42L)
         var lockedStep = -1
-        for (step in 0 until 320) {
-            val t = startMs + step * 100L
+        for (step in 0 until 640) {
+            val t = startMs + step * 50L
             val speaking = trueCues.any { t in it.startMs..it.endMs }
             val db = if (speaking) -18.0 + rng.nextGaussian() * 2.0 else -58.0 + rng.nextGaussian() * 2.0
             if (syncer.onAudioRms(t, db) != null) {
@@ -340,8 +348,8 @@ Final line before 5m53s credits
                 break
             }
         }
-        assertTrue("Expected fast VAD lock within 32s, got step=$lockedStep", lockedStep in 99..319)
-        assertTrue("Expected $targetDelay ms, got ${syncer.autoOffsetMs}", abs(syncer.autoOffsetMs - targetDelay) <= 450L)
+        assertTrue("Expected fast 50ms VAD lock within 32s, got step=$lockedStep", lockedStep in 199..639)
+        assertTrue("Expected $targetDelay ms, got ${syncer.autoOffsetMs}", abs(syncer.autoOffsetMs - targetDelay) <= 250L)
     }
 
     @Test
@@ -363,8 +371,21 @@ Final line before 5m53s credits
         LiveSubtitleAutoSyncer.importCacheJson(json)
         val s2 = LiveSubtitleAutoSyncer()
         s2.loadExternal(extSrt, cacheKey = "persist_612|ko.srt", curPosMs = embCues[25].startMs)
-        assertTrue(s2.embeddedLocked)
-        assertTrue(abs(s2.autoOffsetMs - 19_500L) <= 250L)
+        assertNotNull("Cached offset must restore immediately", s2.appliedOffsetOrNull())
+        assertTrue("Cached offset should remain open to live verification", !s2.embeddedLocked)
+        assertTrue(abs(s2.autoOffsetMs - 19_500L) <= 100L)
+    }
+
+    @Test
+    fun provisionalCue_neverLocksPrematurely() {
+        val embSrt = buildRealisticMovieSrt(seed = 777L, cueCount = 100)
+        val extSrt = buildRealisticMovieSrt(seed = 777L, cueCount = 100, offsetMs = -8_500L)
+        val embCues = LiveSubtitleAutoSyncer.parseCues(embSrt)
+        val syncer = LiveSubtitleAutoSyncer()
+        syncer.loadExternal(extSrt)
+        assertNull(syncer.onEmbeddedCue(embCues[10].startMs, embCues[10].startMs + 2_000L, isProvisional = true))
+        assertNull(syncer.onEmbeddedCue(embCues[11].startMs, embCues[11].startMs + 2_000L, isProvisional = true))
+        assertNull(syncer.appliedOffsetOrNull())
     }
 
     @Test
@@ -376,7 +397,7 @@ Final line before 5m53s credits
         val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
         assertNotNull(res)
         val (_, offsetMs, _) = res!!
-        assertTrue("offset=$offsetMs", abs(offsetMs - 32_830L) <= 150L)
+        assertTrue("offset=$offsetMs", abs(offsetMs - 32_830L) <= 20L)
         assertTrue("2000-cue sync took ${elapsedMs}ms (expected <400ms)", elapsedMs < 400L)
     }
 }
