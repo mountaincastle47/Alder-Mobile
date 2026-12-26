@@ -46,13 +46,13 @@ android {
     }
 
     buildTypes {
-        // Debug builds use the release key when it is here, so they install as an update over the TV's release build.
+        // Debug builds use the release key when it is here, so they install as an update over the device's release build.
         debug { signingConfigs.findByName("release")?.let { signingConfig = it } }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
-            // -PdebugKey: an optimised build that installs over a debug one on a test TV (same key, data kept).
+            // -PdebugKey: an optimised build that installs over a debug one on a test device (same key, data kept).
             signingConfig = signingConfigs.findByName("release")?.takeUnless { project.hasProperty("debugKey") }
                 ?: signingConfigs.getByName("debug").also {
                     // A release with the debug key can't update the published app: say so, so it isn't published by mistake.
