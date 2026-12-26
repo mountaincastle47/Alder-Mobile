@@ -771,6 +771,8 @@ private fun DetailsScreen(
                             PosterCard(
                                 title = item.name,
                                 posterUrl = item.poster,
+                                metaId = item.id,
+                                mediaType = item.type,
                                 modifier = Modifier.width(114.dp),
                                 onClick = {
                                     context.startActivity(
@@ -839,6 +841,8 @@ private fun DetailsScreen(
                                 PosterCard(
                                     title = item.name,
                                     posterUrl = item.poster,
+                                    metaId = item.id,
+                                    mediaType = item.type,
                                     modifier = Modifier.width(110.dp),
                                     onClick = {
                                         selectedCast = null

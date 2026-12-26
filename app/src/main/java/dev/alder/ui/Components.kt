@@ -47,10 +47,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,10 +69,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
+import dev.alder.Images
 import dev.alder.Languages
 import dev.alder.Meta
 import dev.alder.Qr
 import dev.alder.R
+import dev.alder.Settings
 import dev.alder.Stream
 import java.util.Locale
 
@@ -101,9 +105,24 @@ fun PosterCard(
     watched: Boolean = false,
     newEpisodes: Int = 0,
     subtitle: String? = null,
+    metaId: String? = null,
+    mediaType: String = "movie",
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
 ) {
+    val context = LocalContext.current
+    val (primaryUrl, fallbackUrl) = remember(metaId, mediaType, posterUrl) {
+        Images.resolvePosterUrls(
+            id = metaId,
+            type = mediaType,
+            rawPoster = posterUrl,
+            showRatings = Settings.showPosterRatings(context),
+            apiKey = Settings.rpdbKey(context),
+        )
+    }
+    var useFallback by remember(primaryUrl, fallbackUrl) { mutableStateOf(false) }
+    val activePosterUrl = if (useFallback && !fallbackUrl.isNullOrBlank()) fallbackUrl else primaryUrl
+
     Column(
         modifier = modifier
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
@@ -116,11 +135,16 @@ fun PosterCard(
                 .background(AlderColors.SurfaceElevated)
                 .border(0.5.dp, AlderColors.Outline, RoundedCornerShape(12.dp)),
         ) {
-            if (!posterUrl.isNullOrBlank()) {
+            if (!activePosterUrl.isNullOrBlank()) {
                 AsyncImage(
-                    model = posterUrl,
+                    model = activePosterUrl,
                     contentDescription = title,
                     contentScale = ContentScale.Crop,
+                    onError = {
+                        if (!useFallback && !fallbackUrl.isNullOrBlank() && fallbackUrl != activePosterUrl) {
+                            useFallback = true
+                        }
+                    },
                     modifier = Modifier.fillMaxSize(),
                 )
             } else {

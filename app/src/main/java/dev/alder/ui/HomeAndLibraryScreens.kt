@@ -448,6 +448,8 @@ fun HomeScreen(
                             PosterCard(
                                 title = meta.name,
                                 posterUrl = meta.poster,
+                                metaId = meta.id,
+                                mediaType = meta.type,
                                 modifier = Modifier.width(116.dp),
                                 onClick = {
                                     openDetails(meta.id, meta.type, meta.name, meta.poster, meta.background)
@@ -627,6 +629,8 @@ fun LibraryScreen(
                         PosterCard(
                             title = item.optString("name"),
                             posterUrl = item.optString("poster").ifEmpty { null },
+                            metaId = item.optString("_id"),
+                            mediaType = item.optString("type", "movie"),
                             watched = watched,
                             onClick = {
                                 context.startActivity(

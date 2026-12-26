@@ -745,6 +745,16 @@ fun SettingsScreen(
                     },
                 )
                 HorizontalDivider(color = AlderColors.Outline)
+                SettingSwitchRow(
+                    title = "Poster Ratings Bar (RPDB)",
+                    subtitle = "Show IMDb, Metacritic, and Rotten Tomatoes badges on every poster",
+                    checked = Settings.posterRatings(context) && ratingsPref != "off",
+                    onCheckedChange = {
+                        Settings.setPosterRatings(context, it)
+                        refreshTick++
+                    },
+                )
+                HorizontalDivider(color = AlderColors.Outline)
                 SettingValueRow(
                     title = stringResource(R.string.settings_mdblist_key),
                     value = if (Settings.mdblistKey(context).isBlank()) stringResource(R.string.settings_not_set)

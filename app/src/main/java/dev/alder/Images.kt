@@ -165,6 +165,22 @@ object Images {
     /** The 16:9 art MetaHub keeps for an IMDb title, for places that have no art of their own (Watch Next). */
     fun backgroundFor(id: String) = id.takeIf { it.startsWith("tt") }?.let { "https://images.metahub.space/background/large/${it.substringBefore(':')}/img" }
 
+    const val DEFAULT_RPDB_KEY = DEFAULT_RPDB_POSTER_KEY
+
+    fun cleanMetaHubPoster(id: String?): String? = cleanMetaHubPosterUrl(id)
+
+    fun rpdbPosterUrl(id: String?, type: String, apiKey: String = DEFAULT_RPDB_KEY): String? =
+        buildRpdbPosterUrl(id, type, apiKey)
+
+    /** Returns `(primaryPosterUrl, fallbackPosterUrl)` honoring the user's Poster Ratings setting. */
+    fun resolvePosterUrls(
+        id: String?,
+        type: String,
+        rawPoster: String?,
+        showRatings: Boolean,
+        apiKey: String = "",
+    ): Pair<String?, String?> = resolveRpdbPosterUrls(id, type, rawPoster, showRatings, apiKey)
+
     fun sized(url: String, widthPx: Int) = sizedImageUrl(url, widthPx)
 
     // One copy per size: a card's small copy must never stand in for the full-screen art (it would be blurry).
@@ -201,3 +217,50 @@ internal fun sharpImageUrl(url: String) = url.replace(metahub, "$1large/")
  */
 internal fun sizedImageUrl(url: String, widthPx: Int) =
     sharpImageUrl(url).replace(tmdb, "$1${if (widthPx <= 780) "w780" else "w1280"}/")
+
+internal const val DEFAULT_RPDB_POSTER_KEY = "t0-free-rpdb"
+private val imdbPosterIdRegex = Regex("^tt\\d+$", RegexOption.IGNORE_CASE)
+private val tmdbPosterIdRegex = Regex("^tmdb:(\\d+)$", RegexOption.IGNORE_CASE)
+
+internal fun cleanMetaHubPosterUrl(id: String?): String? {
+    val base = id?.trim()?.substringBefore(':') ?: return null
+    return if (imdbPosterIdRegex.matches(base)) {
+        "https://images.metahub.space/poster/medium/${base.lowercase()}/img"
+    } else null
+}
+
+internal fun buildRpdbPosterUrl(id: String?, type: String, apiKey: String = DEFAULT_RPDB_POSTER_KEY): String? {
+    val trimmed = id?.trim() ?: return null
+    val key = apiKey.trim().ifEmpty { DEFAULT_RPDB_POSTER_KEY }
+    val base = trimmed.substringBefore(':')
+    if (imdbPosterIdRegex.matches(base)) {
+        return "https://api.ratingposterdb.com/$key/imdb/poster-default/${base.lowercase()}.jpg"
+    }
+    val tmdbMatch = tmdbPosterIdRegex.matchEntire(trimmed)
+    if (tmdbMatch != null) {
+        val media = if (type.equals("series", ignoreCase = true)) "series" else "movie"
+        return "https://api.ratingposterdb.com/$key/tmdb/poster-default/$media-${tmdbMatch.groupValues[1]}.jpg"
+    }
+    return null
+}
+
+internal fun resolveRpdbPosterUrls(
+    id: String?,
+    type: String,
+    rawPoster: String?,
+    showRatings: Boolean,
+    apiKey: String = "",
+): Pair<String?, String?> {
+    val raw = rawPoster?.trim()?.ifEmpty { null }
+    val clean = cleanMetaHubPosterUrl(id)
+    val rawIsRpdb = raw?.contains("api.ratingposterdb.com") == true
+    if (!showRatings) {
+        return if (rawIsRpdb && clean != null) clean to raw else raw to null
+    }
+    val customKey = apiKey.trim()
+    if (rawIsRpdb && customKey.isEmpty()) {
+        return raw to clean
+    }
+    val rpdb = buildRpdbPosterUrl(id, type, customKey.ifEmpty { DEFAULT_RPDB_POSTER_KEY })
+    return if (rpdb != null) rpdb to (raw ?: clean) else raw to null
+}

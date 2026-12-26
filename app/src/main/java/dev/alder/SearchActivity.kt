@@ -355,6 +355,8 @@ fun SearchScreen(
                             PosterCard(
                                 title = item.name,
                                 posterUrl = item.poster,
+                                metaId = item.id,
+                                mediaType = item.type,
                                 subtitle = item.year,
                                 onClick = {
                                     saveRecent(query)

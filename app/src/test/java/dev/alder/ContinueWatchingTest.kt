@@ -130,6 +130,26 @@ class ContinueWatchingTest {
         assertEquals(4, after.size)
     }
 
+    @Test
+    fun resolvesRpdbPosterRatingsWithFallbackAndStripWhenDisabled() {
+        val (imdbPrimary, imdbFallback) = resolveRpdbPosterUrls(
+            "tt1160419", "movie", "https://images.metahub.space/poster/medium/tt1160419/img", showRatings = true
+        )
+        assertEquals("https://api.ratingposterdb.com/$DEFAULT_RPDB_POSTER_KEY/imdb/poster-default/tt1160419.jpg", imdbPrimary)
+        assertEquals("https://images.metahub.space/poster/medium/tt1160419/img", imdbFallback)
+
+        val (tmdbPrimary, tmdbFallback) = resolveRpdbPosterUrls(
+            "tmdb:63247", "series", "https://image.tmdb.org/t/p/w500/abc.jpg", showRatings = true, apiKey = "custom"
+        )
+        assertEquals("https://api.ratingposterdb.com/custom/tmdb/poster-default/series-63247.jpg", tmdbPrimary)
+        assertEquals("https://image.tmdb.org/t/p/w500/abc.jpg", tmdbFallback)
+
+        val (cleanPrimary, _) = resolveRpdbPosterUrls(
+            "tt33764258", "movie", "https://api.ratingposterdb.com/t0-free-rpdb/imdb/poster-default/tt33764258.jpg", showRatings = false
+        )
+        assertEquals("https://images.metahub.space/poster/medium/tt33764258/img", cleanPrimary)
+    }
+
     private fun entry(id: String, type: String, offset: Long, duration: Long) =
         Library.newItem(id, type, id, null).apply {
             state.put("lastWatched", "2026-11-12T12:00:00.000Z")
