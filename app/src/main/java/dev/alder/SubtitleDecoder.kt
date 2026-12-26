@@ -16,8 +16,27 @@ import java.nio.charset.CodingErrorAction
  *  5. Optional `?senc=` hint & language-hinted legacy code pages, scored by Unicode script
  */
 internal object SubtitleDecoder {
+    internal enum class Script {
+        LATIN, CYRILLIC, HANGUL, HAN, HIRAGANA, KATAKANA, BOPOMOFO, ARABIC, HEBREW, GREEK, THAI, OTHER
+    }
+
+    private fun scriptOf(cp: Int): Script = when (cp) {
+        in 0x0041..0x024F, in 0x1E00..0x1EFF, in 0x2C60..0x2C7F, in 0xA720..0xA7FF -> Script.LATIN
+        in 0x0370..0x03FF, in 0x1F00..0x1FFF -> Script.GREEK
+        in 0x0400..0x052F, in 0x2DE0..0x2DFF, in 0xA640..0xA69F -> Script.CYRILLIC
+        in 0x0590..0x05FF, in 0xFB1D..0xFB4F -> Script.HEBREW
+        in 0x0600..0x06FF, in 0x0750..0x077F, in 0x08A0..0x08FF, in 0xFB50..0xFDFF, in 0xFE70..0xFEFF -> Script.ARABIC
+        in 0x0E00..0x0E7F -> Script.THAI
+        in 0xAC00..0xD7AF, in 0x1100..0x11FF, in 0x3130..0x318F, in 0xA960..0xA97F, in 0xD7B0..0xD7FF -> Script.HANGUL
+        in 0x3040..0x309F -> Script.HIRAGANA
+        in 0x30A0..0x30FF, in 0x31F0..0x31FF, in 0xFF65..0xFF9F -> Script.KATAKANA
+        in 0x3100..0x312F, in 0x31A0..0x31BF -> Script.BOPOMOFO
+        in 0x4E00..0x9FFF, in 0x3400..0x4DBF, in 0xF900..0xFAFF, in 0x20000..0x2FA1F -> Script.HAN
+        else -> Script.OTHER
+    }
+
     internal class Profile(
-        val scripts: Map<Character.UnicodeScript, Double>,
+        val scripts: Map<Script, Double>,
         val typical: String,
         val charsets: List<String>,
     )
@@ -28,7 +47,7 @@ internal object SubtitleDecoder {
     private val western = listOf("windows-1252", "ISO-8859-1", "ISO-8859-15")
 
     private fun latin(typical: String, vararg cs: String) =
-        Profile(mapOf(Character.UnicodeScript.LATIN to 1.0), typical, cs.toList())
+        Profile(mapOf(Script.LATIN to 1.0), typical, cs.toList())
 
     /**
      * Extracts an optional `?senc=<hint>` query param and strips Stremio's `/subencoding-[^/]+/`
@@ -76,45 +95,45 @@ internal object SubtitleDecoder {
     private fun profileFor(lang: String?, traditional: Boolean): Profile? {
         val base = Languages.code(lang)?.let(Languages::base) ?: return null
         val cyr = Profile(
-            mapOf(Character.UnicodeScript.CYRILLIC to 1.0),
+            mapOf(Script.CYRILLIC to 1.0),
             "оеаинтсрвлкмдпуяыьгзбчйхжшюцщэф",
             if (base == "uk") listOf("windows-1251", "KOI8-U", "KOI8-R", "ISO-8859-5", "IBM866")
             else listOf("windows-1251", "KOI8-R", "ISO-8859-5", "IBM866", "KOI8-U"),
         )
         return when (base) {
             "ko" -> Profile(
-                mapOf(Character.UnicodeScript.HANGUL to 1.0, Character.UnicodeScript.HAN to 0.4),
+                mapOf(Script.HANGUL to 1.0, Script.HAN to 0.4),
                 "이다는의에을를가고아니그하지요나도서어",
                 listOf("x-windows-949", "windows-949", "EUC-KR"),
             )
             "ja" -> Profile(
                 mapOf(
-                    Character.UnicodeScript.HIRAGANA to 1.0,
-                    Character.UnicodeScript.KATAKANA to 1.0,
-                    Character.UnicodeScript.HAN to 1.0,
+                    Script.HIRAGANA to 1.0,
+                    Script.KATAKANA to 1.0,
+                    Script.HAN to 1.0,
                 ),
                 "のにをはがでたてとしいうるこれまな",
                 listOf("windows-31j", "Shift_JIS", "EUC-JP"),
             )
             "zh" -> Profile(
-                mapOf(Character.UnicodeScript.HAN to 1.0, Character.UnicodeScript.BOPOMOFO to 1.0),
+                mapOf(Script.HAN to 1.0, Script.BOPOMOFO to 1.0),
                 ZH_TYPICAL,
                 if (traditional) listOf("Big5", "x-MS950-HKSCS", "GBK", "GB18030")
                 else listOf("GBK", "GB18030", "Big5"),
             )
             "ru", "bg", "sr", "mk", "be", "uk" -> cyr
             "ar", "fa", "ur" -> Profile(
-                mapOf(Character.UnicodeScript.ARABIC to 1.0),
+                mapOf(Script.ARABIC to 1.0),
                 "اليمنهوبرتسكدفقعحجصشخزضطغظذثءةىئؤ",
                 listOf("windows-1256", "ISO-8859-6"),
             )
             "he", "yi" -> Profile(
-                mapOf(Character.UnicodeScript.HEBREW to 1.0),
+                mapOf(Script.HEBREW to 1.0),
                 "אבגדהוזחטיכלמנסעפצקרשת",
                 listOf("windows-1255", "ISO-8859-8"),
             )
             "el" -> Profile(
-                mapOf(Character.UnicodeScript.GREEK to 1.0),
+                mapOf(Script.GREEK to 1.0),
                 "αεοιτνρσκμπυλδηγωθχφβξζψ",
                 listOf("windows-1253", "ISO-8859-7"),
             )
@@ -125,7 +144,7 @@ internal object SubtitleDecoder {
             "ro" -> latin("ăâîșțşţ", "windows-1250", "ISO-8859-2")
             "hr", "sl", "bs", "sq" -> latin("čćžšđ", "windows-1250", "ISO-8859-2")
             "th" -> Profile(
-                mapOf(Character.UnicodeScript.THAI to 1.0),
+                mapOf(Script.THAI to 1.0),
                 "กขคงจดตนบปมยรลวสหอะาิีึืุูเแโใไ",
                 listOf("x-windows-874", "windows-874", "TIS-620", "ISO-8859-11"),
             )
@@ -169,7 +188,7 @@ internal object SubtitleDecoder {
         var expectedHits = 0
         val traditional = lang?.lowercase()?.let { l -> listOf("tw", "hk", "hant", "zht", "cht", "big5").any { it in l } } == true
         val profile = profileFor(lang, traditional)
-        val checkNonLatin = profile?.scripts?.keys?.any { it != Character.UnicodeScript.LATIN } == true
+        val checkNonLatin = profile?.scripts?.keys?.any { it != Script.LATIN } == true
 
         var i = 0
         while (i < text.length) {
@@ -183,7 +202,7 @@ internal object SubtitleDecoder {
             }
             if (Character.isLetter(cp)) {
                 letterNonAscii++
-                if (profile != null && Character.UnicodeScript.of(cp) in profile.scripts.keys) {
+                if (profile != null && scriptOf(cp) in profile.scripts.keys) {
                     expectedHits++
                 }
             }
@@ -218,7 +237,7 @@ internal object SubtitleDecoder {
                 return reUtf8
             }
         }
-        if (profile != null && profile.scripts.keys.any { it != Character.UnicodeScript.LATIN }) {
+        if (profile != null && profile.scripts.keys.any { it != Script.LATIN }) {
             val cs = profile.charsets.firstNotNullOfOrNull { charset(it) }
             if (cs != null) {
                 val reLeg = lenient(raw, cs)
@@ -320,7 +339,7 @@ internal object SubtitleDecoder {
         var sc = 0.0
         var nonAscii = 0
         var badChars = 0
-        val counts = IntArray(Character.UnicodeScript.values().size)
+        val counts = IntArray(Script.entries.size)
         var typicalHits = 0
         var i = 0
         val typical = profile?.typical.orEmpty()
@@ -337,7 +356,7 @@ internal object SubtitleDecoder {
                     it == Character.PRIVATE_USE.toInt() || it == Character.UNASSIGNED.toInt() || it == Character.SURROGATE.toInt()
                 } -> { sc -= 20.0; badChars++ }
                 Character.isLetter(cp) -> {
-                    val script = Character.UnicodeScript.of(cp)
+                    val script = scriptOf(cp)
                     counts[script.ordinal]++
                     if (typical.isNotEmpty() && cp < 0x10000 && typical.indexOf(cp.toChar()) >= 0) typicalHits++
                 }
@@ -351,7 +370,7 @@ internal object SubtitleDecoder {
         val total = counts.sum()
         if (total > 0) {
             if (profile != null) {
-                for (script in Character.UnicodeScript.values()) {
+                for (script in Script.entries) {
                     val c = counts[script.ordinal]
                     if (c == 0) continue
                     val w = profile.scripts[script]
@@ -360,18 +379,18 @@ internal object SubtitleDecoder {
                 sc += 0.5 * typicalHits
             } else {
                 val dominant = counts.indices.maxByOrNull { counts[it] } ?: 0
-                val domScript = Character.UnicodeScript.values()[dominant]
+                val domScript = Script.entries[dominant]
                 val multiByte = domScript in setOf(
-                    Character.UnicodeScript.HANGUL,
-                    Character.UnicodeScript.HAN,
-                    Character.UnicodeScript.HIRAGANA,
-                    Character.UnicodeScript.KATAKANA,
+                    Script.HANGUL,
+                    Script.HAN,
+                    Script.HIRAGANA,
+                    Script.KATAKANA,
                 )
                 for (k in counts.indices) {
                     if (k == dominant) sc += counts[k].toDouble() * (if (multiByte) 2.2 else 1.0)
                     else { sc -= 4.0 * counts[k]; badChars += counts[k] }
                 }
-                if (domScript == Character.UnicodeScript.CYRILLIC) {
+                if (domScript == Script.CYRILLIC) {
                     val rareCyr = "ѕЅіІїЇєЄґҐјЈљњћђџ"
                     for (ch in text) if (ch in rareCyr) sc -= 3.0
                 }
