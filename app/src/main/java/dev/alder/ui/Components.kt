@@ -111,13 +111,15 @@ fun PosterCard(
     onLongClick: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    val (primaryUrl, fallbackUrl) = remember(metaId, mediaType, posterUrl) {
+    val showRatings = Settings.showPosterRatings(context)
+    val apiKey = Settings.rpdbKey(context)
+    val (primaryUrl, fallbackUrl) = remember(metaId, mediaType, posterUrl, showRatings, apiKey) {
         Images.resolvePosterUrls(
             id = metaId,
             type = mediaType,
             rawPoster = posterUrl,
-            showRatings = Settings.showPosterRatings(context),
-            apiKey = Settings.rpdbKey(context),
+            showRatings = showRatings,
+            apiKey = apiKey,
         )
     }
     var useFallback by remember(primaryUrl, fallbackUrl) { mutableStateOf(false) }
@@ -229,9 +231,13 @@ fun ContinueWatchingCard(
     imageUrl: String?,
     progressFraction: Float,
     modifier: Modifier = Modifier,
+    fallbackImageUrl: String? = null,
     onClick: () -> Unit,
     onMoreClick: () -> Unit,
 ) {
+    var useFallback by remember(imageUrl, fallbackImageUrl) { mutableStateOf(false) }
+    val activeImageUrl = if (useFallback && !fallbackImageUrl.isNullOrBlank()) fallbackImageUrl else imageUrl
+
     Column(
         modifier = modifier
             .width(220.dp)
@@ -245,11 +251,16 @@ fun ContinueWatchingCard(
                 .background(AlderColors.SurfaceElevated)
                 .border(0.5.dp, AlderColors.Outline, RoundedCornerShape(12.dp)),
         ) {
-            if (!imageUrl.isNullOrBlank()) {
+            if (!activeImageUrl.isNullOrBlank()) {
                 AsyncImage(
-                    model = imageUrl,
+                    model = activeImageUrl,
                     contentDescription = title,
                     contentScale = ContentScale.Crop,
+                    onError = {
+                        if (!useFallback && !fallbackImageUrl.isNullOrBlank() && fallbackImageUrl != activeImageUrl) {
+                            useFallback = true
+                        }
+                    },
                     modifier = Modifier.fillMaxSize(),
                 )
             }

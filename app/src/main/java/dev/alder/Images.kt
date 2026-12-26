@@ -105,7 +105,7 @@ object Images {
         cache(widthPx).get(key)?.let { return it }
         val mine = FutureTask {
             runCatching {
-                val bytes = Http.bytes(sized(url, widthPx))
+                val bytes = Http.bytes(sized(url, widthPx), strict = true)
                 if (look == null) decode(bytes, widthPx) else decode(bytes, widthPx, Bitmap.Config.ARGB_8888)?.let(look.paint)
             }.getOrNull()?.also { cache(widthPx).put(key, it) }
         }

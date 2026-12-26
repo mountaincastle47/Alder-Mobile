@@ -401,10 +401,20 @@ fun HomeScreen(
                             val fraction = if (duration > 0L) (offset.toFloat() / duration.toFloat()) else 0.1f
                             val vid = Library.savedVideoId(item)
                             val epLabel = dev.alder.episodeNumbers(vid)?.let { (s, e) -> episodeNumber(s, e) }
+                            val itemId = item.optString("_id")
+                            val itemType = item.optString("type", "movie")
+                            val bg = item.optString("background").trim()
+                            val rawPoster = item.optString("poster").trim().ifEmpty { null }
+                            val showRatings = Settings.showPosterRatings(context)
+                            val rpdbKey = Settings.rpdbKey(context)
+                            val (resolvedPoster, fallbackPoster) = remember(itemId, itemType, rawPoster, showRatings, rpdbKey) {
+                                dev.alder.Images.resolvePosterUrls(itemId, itemType, rawPoster, showRatings, rpdbKey)
+                            }
                             ContinueWatchingCard(
                                 title = item.optString("name"),
-                                subtitle = epLabel ?: item.optString("type").replaceFirstChar { it.uppercase() },
-                                imageUrl = item.optString("background").ifEmpty { item.optString("poster") },
+                                subtitle = epLabel ?: itemType.replaceFirstChar { it.uppercase() },
+                                imageUrl = bg.ifEmpty { resolvedPoster },
+                                fallbackImageUrl = if (bg.isNotEmpty()) resolvedPoster ?: fallbackPoster else fallbackPoster,
                                 progressFraction = fraction,
                                 onClick = { playContinueItem(item) },
                                 onMoreClick = { continueActionItem = item },
