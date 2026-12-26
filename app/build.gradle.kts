@@ -7,7 +7,7 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-// Framework Views only, like Plume. Media3, FFmpeg and Nuvio Engine handle playback.
+// Jetpack Compose Material 3 phone UI. Media3, FFmpeg and Nuvio Engine handle playback.
 android {
     namespace = "dev.alder"
     compileSdk = 36
@@ -17,12 +17,12 @@ android {
     }
 
     defaultConfig {
-        applicationId = "dev.alder"
+        applicationId = "dev.alder.mobile"
         minSdk = 23
         targetSdk = 36
-        versionCode = 36
-        versionName = "1.5.27"
-        // TVs are ARM; the x86 builds of ffmpeg's native code would only add size.
+        versionCode = 37
+        versionName = "1.5.28"
+        // Android phones are ARM; the x86 builds of ffmpeg's native code would only add size.
         ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
     }
 

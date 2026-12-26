@@ -30,6 +30,7 @@ each entry that does not follow these rules. Then rename that heading to the ver
 
 ### Fixes
 
+- **Side-by-side install with Alder TV (`dev.alder.mobile`).** Alder Mobile now uses its own package ID so you can install both TV and Mobile on the same tablet or foldable (one-time fresh install).
 - **Instant non-blocking Home catalogs & live Hero Banner toggle.** Catalog rows now load immediately in parallel without waiting on slow library/account refreshes, and toggling the Hero Banner applies right away.
 - **Continue Watching deduplication & removal.** Eliminated duplicate titles across addon IDs and added **Remove from Continue Watching** synced across all Alder apps.
 - **Instant poster ratings refresh & faster auto-sync.** Toggling **Poster Ratings Bar (RPDB)** or changing your RPDB key updates posters immediately, Continue Watching cards fall back cleanly on broken backdrops, and subtitle auto-sync runs faster.

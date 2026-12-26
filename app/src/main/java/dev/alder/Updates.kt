@@ -16,7 +16,7 @@ import java.net.URL
  */
 object Updates {
     private const val LATEST = "https://api.github.com/repos/mountaincastle47/Alder-Mobile/releases/latest"
-    private const val CHECK_INTERVAL = 4 * 3600_000L // 4 hours instead of once a day
+    private const val CHECK_INTERVAL = 12 * 3600_000L // 12 hours to stay gentle on GitHub API rate limits
 
     class Release(val version: String, val apk: String)
 
