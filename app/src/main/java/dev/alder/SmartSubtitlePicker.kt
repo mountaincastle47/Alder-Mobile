@@ -449,8 +449,8 @@ object SmartSubtitlePicker {
         return runCatching {
             fun fetchRange(range: String): Triple<Int, String?, ByteArray>? {
                 val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
-                conn.connectTimeout = 4_000
-                conn.readTimeout = 4_000
+                conn.connectTimeout = 1_800
+                conn.readTimeout = 1_800
                 conn.instanceFollowRedirects = true
                 conn.setRequestProperty("User-Agent", "Alder/1.0")
                 conn.setRequestProperty("Range", range)
@@ -529,6 +529,34 @@ object SmartSubtitlePicker {
         return out to total
     }
 
+    private fun subsampleCues(cues: List<Pair<Long, Long>>, maxCues: Int): List<Pair<Long, Long>> {
+        if (cues.size <= maxCues) return cues
+        val step = cues.size.toDouble() / maxCues.toDouble()
+        return List(maxCues) { i -> cues[(i * step).toInt()] }
+    }
+
+    private fun mergeSortedIntervalsMs(intervals: List<Pair<Long, Long>>, offsetMs: Long): Pair<List<Pair<Long, Long>>, Long> {
+        if (intervals.isEmpty()) return emptyList<Pair<Long, Long>>() to 0L
+        val out = ArrayList<Pair<Long, Long>>(intervals.size)
+        var cs = intervals[0].first + offsetMs
+        var ce = intervals[0].second + offsetMs
+        for (i in 1 until intervals.size) {
+            val s = intervals[i].first + offsetMs
+            val e = intervals[i].second + offsetMs
+            if (s <= ce + 20L) {
+                if (e > ce) ce = e
+            } else {
+                out.add(cs to ce)
+                cs = s
+                ce = e
+            }
+        }
+        out.add(cs to ce)
+        var total = 0L
+        for ((s, e) in out) total += (e - s)
+        return out to total
+    }
+
     private fun speechF1ScoreMs(
         refMerged: List<Pair<Long, Long>>,
         refTotal: Long,
@@ -537,8 +565,7 @@ object SmartSubtitlePicker {
         offsetMs: Long,
     ): Pair<Double, Double> {
         if (refMerged.isEmpty() || targetScaled.isEmpty()) return 0.0 to 0.0
-        val shifted = targetScaled.map { (s, e) -> (s + offsetMs) to (e + offsetMs) }
-        val (tMerged, tTotal) = mergeIntervalsMs(shifted)
+        val (tMerged, tTotal) = mergeSortedIntervalsMs(targetScaled, offsetMs)
 
         var overlap = 0L
         var i = 0
@@ -567,9 +594,11 @@ object SmartSubtitlePicker {
     }
 
     fun autoSyncAgainstReference(targetText: String, refText: String): Triple<Double, Long, String>? {
-        val tCues = collectCueIntervalsMs(targetText)
-        val rCues = collectCueIntervalsMs(refText)
-        if (tCues.size < 8 || rCues.size < 8) return null
+        val tRaw = collectCueIntervalsMs(targetText)
+        val rRaw = collectCueIntervalsMs(refText)
+        if (tRaw.size < 8 || rRaw.size < 8) return null
+        val tCues = subsampleCues(tRaw, 450)
+        val rCues = subsampleCues(rRaw, 450)
         val (rMerged, rTotal) = mergeIntervalsMs(rCues)
         if (rTotal < 4_000L) return null
         val rStarts = LongArray(rCues.size) { rCues[it].first }
@@ -646,26 +675,49 @@ object SmartSubtitlePicker {
                 candidates.add(0L)
             }
 
-            val evals = ArrayList<Triple<Long, Double, Double>>(candidates.size)
+            // Coarse-to-fine: 100ms sweep -> top 2 at 25ms -> winner at 10ms
+            val coarseEvals = ArrayList<Triple<Long, Double, Double>>(candidates.size)
             for (cand in candidates) {
                 var locSc = -1.0
                 var locF1 = 0.0
                 var locD = cand
-                for (step in -8..8) {
-                    val d = cand + step * 50L
+                for (step in -3..3) {
+                    val d = cand + step * 100L
                     val (sc, f1) = speechF1ScoreMs(rMerged, rTotal, rStarts, tScaled, d)
                     if (sc > locSc) { locSc = sc; locF1 = f1; locD = d }
                 }
-                val base = locD
-                for (step in -4..4) {
-                    val d = base + step * 10L
-                    val (sc, f1) = speechF1ScoreMs(rMerged, rTotal, rStarts, tScaled, d)
-                    if (sc > locSc) { locSc = sc; locF1 = f1; locD = d }
-                }
-                evals.add(Triple(locD, locSc, locF1))
+                coarseEvals.add(Triple(locD, locSc, locF1))
             }
-
+            coarseEvals.sortByDescending { it.second }
+            val evals = ArrayList<Triple<Long, Double, Double>>(coarseEvals.size)
+            for ((idx, ce) in coarseEvals.withIndex()) {
+                if (idx < 2) {
+                    var locSc = ce.second
+                    var locF1 = ce.third
+                    var locD = ce.first
+                    for (step in -3..3) {
+                        val d = ce.first + step * 25L
+                        val (sc, f1) = speechF1ScoreMs(rMerged, rTotal, rStarts, tScaled, d)
+                        if (sc > locSc) { locSc = sc; locF1 = f1; locD = d }
+                    }
+                    evals.add(Triple(locD, locSc, locF1))
+                } else {
+                    evals.add(ce)
+                }
+            }
             evals.sortByDescending { it.second }
+            if (evals.isNotEmpty()) {
+                val best = evals[0]
+                var locSc = best.second
+                var locF1 = best.third
+                var locD = best.first
+                for (step in -2..2) {
+                    val d = best.first + step * 10L
+                    val (sc, f1) = speechF1ScoreMs(rMerged, rTotal, rStarts, tScaled, d)
+                    if (sc > locSc) { locSc = sc; locF1 = f1; locD = d }
+                }
+                evals[0] = Triple(locD, locSc, locF1)
+            }
             val top = evals.firstOrNull() ?: continue
             val runnerUp = evals.drop(1).firstOrNull { abs(it.first - top.first) >= 1_500L }?.second ?: 0.0
             if (top.second > bestScore) {

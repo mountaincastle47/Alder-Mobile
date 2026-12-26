@@ -168,6 +168,11 @@ class PlayerActivity : AppCompatActivity() {
     private var lastKnownPosMs: Long = 0L
     private var activeEmbCueStartMs: Long = -1L
     private var activeEmbCueText: String = ""
+    private val triedAnchorIds = HashSet<String>()
+    private var currentAnchorId: String? = null
+    private var anchorAttachedAtMs: Long = 0L
+    private var extShownSinceAnchor: Int = 0
+    private var lastExtShownText: String = ""
     private var openedSource: Opened? = null
     private var resolverCancel: Cancellable? = null
     private val checkpoint = PlaybackCheckpoint()
@@ -365,7 +370,15 @@ class PlayerActivity : AppCompatActivity() {
         }
         speechVadProcessor = vad
 
+        val syncPrefs = getSharedPreferences("alder_sub_sync_cache", MODE_PRIVATE)
+        LiveSubtitleAutoSyncer.importCacheJson(syncPrefs.getString("v1", null))
+        LiveSubtitleAutoSyncer.onCacheChanged = { json ->
+            syncPrefs.edit().putString("v1", json).apply()
+        }
         liveAutoSyncer.onSyncUpdated = { offsetMs, status ->
+            if (liveAutoSyncer.embeddedLocked || liveAutoSyncer.appliedOffsetOrNull() != null) {
+                speechVadProcessor?.enabled = false
+            }
             runOnUiThread {
                 if (!isDestroyed) {
                     subDelayMsState = offsetMs
@@ -730,6 +743,11 @@ class PlayerActivity : AppCompatActivity() {
         selectedAddonSubtitleState = sub
         activeEmbCueStartMs = -1L
         activeEmbCueText = ""
+        triedAnchorIds.clear()
+        currentAnchorId = null
+        anchorAttachedAtMs = 0L
+        extShownSinceAnchor = 0
+        lastExtShownText = ""
         val pos = if (::player.isInitialized) player.currentPosition.coerceAtLeast(0L) else 0L
         val cacheKey = "${currentStream?.url ?: videoId}|${sub.url}"
         liveAutoSyncer.loadExternal(content, cacheKey = cacheKey, curPosMs = pos)
@@ -748,14 +766,21 @@ class PlayerActivity : AppCompatActivity() {
         externalSubLinesState = emptyList()
         activeEmbCueStartMs = -1L
         activeEmbCueText = ""
+        triedAnchorIds.clear()
+        currentAnchorId = null
+        extShownSinceAnchor = 0
+        lastExtShownText = ""
     }
 
     private fun configureAutoSyncAnchor(tracks: Tracks) {
-        if (!liveAutoSyncer.hasExternalSub) {
+        if (!liveAutoSyncer.hasExternalSub || liveAutoSyncer.embeddedLocked) {
             speechVadProcessor?.enabled = false
             return
         }
-        val textGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
+        val textGroups = tracks.groups.filter { grp ->
+            grp.type == C.TRACK_TYPE_TEXT &&
+                (grp.getTrackFormat(0).id ?: grp.mediaTrackGroup.id) !in triedAnchorIds
+        }
         val bestGroup = textGroups.maxByOrNull { grp ->
             val fmt = grp.getTrackFormat(0)
             val label = (fmt.label ?: "").lowercase(java.util.Locale.US)
@@ -767,20 +792,21 @@ class PlayerActivity : AppCompatActivity() {
             if ("sdh" in label || "hearing" in label) score -= 30
             if ("full" in label) score += 30
             if (lang == "en" || lang == "eng") score += 50
-            if (mime.contains("pgs") || mime.contains("vobsub") || mime.contains("dvb")) score -= 120
             score
         }
+        // Enable speech-band Audio-VAD in parallel until Tier 1 locks or cache restored!
+        speechVadProcessor?.enabled = liveAutoSyncer.appliedOffsetOrNull() == null
         if (bestGroup != null) {
-            val bestMime = bestGroup.getTrackFormat(0).sampleMimeType?.lowercase(java.util.Locale.US) ?: ""
-            val isBitmap = bestMime.contains("pgs") || bestMime.contains("vobsub") || bestMime.contains("dvb")
-            speechVadProcessor?.enabled = isBitmap
+            currentAnchorId = bestGroup.getTrackFormat(0).id ?: bestGroup.mediaTrackGroup.id
+            anchorAttachedAtMs = System.currentTimeMillis()
+            extShownSinceAnchor = 0
+            lastExtShownText = ""
             trackSelector.parameters = trackSelector.buildUponParameters()
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                 .setOverrideForType(TrackSelectionOverride(bestGroup.mediaTrackGroup, 0))
                 .build()
         } else {
-            // No embedded track available -> enable speech-band Audio-VAD fallback!
-            speechVadProcessor?.enabled = true
+            currentAnchorId = null
         }
     }
 
@@ -1079,6 +1105,18 @@ class PlayerActivity : AppCompatActivity() {
                         val lines = liveAutoSyncer.activeLinesAt(pos)
                         if (lines != externalSubLinesState) {
                             externalSubLinesState = lines
+                        }
+                        if (!liveAutoSyncer.embeddedLocked && liveAutoSyncer.observedCueCount == 0 && currentAnchorId != null) {
+                            val joined = lines.joinToString("\n").trim()
+                            if (joined.isNotEmpty() && joined != lastExtShownText) {
+                                lastExtShownText = joined
+                                extShownSinceAnchor++
+                            }
+                            if (extShownSinceAnchor >= 2 || (System.currentTimeMillis() - anchorAttachedAtMs) >= 6_000L) {
+                                currentAnchorId?.let { triedAnchorIds.add(it) }
+                                currentAnchorId = null
+                                configureAutoSyncAnchor(player.currentTracks)
+                            }
                         }
                     }
                 }

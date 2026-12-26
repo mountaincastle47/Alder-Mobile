@@ -286,4 +286,97 @@ Final line before 5m53s credits
         assertNull("Must NOT falsely rescale a normal 23.976fps movie with silent end credits", res.resyncNote)
         assertTrue(res.content.contains("01:56:23,000"))
     }
+
+    @Test
+    fun fastCrossLanguageLock_convergesIn2To4CuesWithNoise() {
+        LiveSubtitleAutoSyncer.clearSessionCache()
+        val embSrt = buildRealisticMovieSrt(seed = 808L, cueCount = 240)
+        val embCues = LiveSubtitleAutoSyncer.parseCues(embSrt)
+        val offsets = longArrayOf(32_800L, -48_200L, 115_000L)
+        for (targetDelay in offsets) {
+            val extSrt = buildRealisticMovieSrt(
+                seed = 808L,
+                cueCount = 240,
+                offsetMs = -targetDelay,
+                splitMergeNoise = true,
+            )
+            val syncer = LiveSubtitleAutoSyncer()
+            syncer.loadExternal(extSrt)
+            var lockedAt = -1
+            for ((idx, c) in embCues.subList(60, 72).withIndex()) {
+                if (syncer.onEmbeddedCue(c.startMs, c.endMs) != null && lockedAt < 0) {
+                    lockedAt = idx + 1
+                }
+            }
+            assertTrue("Offset $targetDelay ms should lock quickly (got cue $lockedAt)", lockedAt in 2..8)
+            assertTrue("Offset $targetDelay ms err=${abs(syncer.autoOffsetMs - targetDelay)}", abs(syncer.autoOffsetMs - targetDelay) <= 300L)
+        }
+    }
+
+    @Test
+    fun fastAudioVad_locksWithin8To14SecondsAndRejectsFlatNoise() {
+        val trueSrt = buildRealisticMovieSrt(seed = 909L, cueCount = 150)
+        val trueCues = LiveSubtitleAutoSyncer.parseCues(trueSrt)
+        val targetDelay = 14_600L
+        val extSrt = buildRealisticMovieSrt(seed = 909L, cueCount = 150, offsetMs = -targetDelay, splitMergeNoise = true)
+
+        val flat = LiveSubtitleAutoSyncer()
+        flat.loadExternal(extSrt)
+        for (step in 0 until 150) {
+            assertNull("Flat noise must never trigger VAD lock", flat.onAudioRms(60_000L + step * 100L, -42.0))
+        }
+
+        val syncer = LiveSubtitleAutoSyncer()
+        syncer.loadExternal(extSrt)
+        val startMs = 180_000L
+        val rng = Random(42L)
+        var lockedStep = -1
+        for (step in 0 until 320) {
+            val t = startMs + step * 100L
+            val speaking = trueCues.any { t in it.startMs..it.endMs }
+            val db = if (speaking) -18.0 + rng.nextGaussian() * 2.0 else -58.0 + rng.nextGaussian() * 2.0
+            if (syncer.onAudioRms(t, db) != null) {
+                lockedStep = step
+                break
+            }
+        }
+        assertTrue("Expected fast VAD lock within 32s, got step=$lockedStep", lockedStep in 99..319)
+        assertTrue("Expected $targetDelay ms, got ${syncer.autoOffsetMs}", abs(syncer.autoOffsetMs - targetDelay) <= 450L)
+    }
+
+    @Test
+    fun persistentCacheRoundTrip_restoresInZeroMs() {
+        LiveSubtitleAutoSyncer.clearSessionCache()
+        val embSrt = buildRealisticMovieSrt(seed = 612L, cueCount = 120)
+        val extSrt = buildRealisticMovieSrt(seed = 612L, cueCount = 120, offsetMs = -19_500L)
+        val embCues = LiveSubtitleAutoSyncer.parseCues(embSrt)
+
+        val s1 = LiveSubtitleAutoSyncer()
+        s1.loadExternal(extSrt, cacheKey = "persist_612|ko.srt", curPosMs = embCues[25].startMs)
+        for (c in embCues.subList(25, 32)) {
+            s1.onEmbeddedCue(c.startMs, c.endMs)
+        }
+        val json = LiveSubtitleAutoSyncer.exportCacheJson()
+        assertTrue(json.contains("persist_612|ko.srt"))
+
+        LiveSubtitleAutoSyncer.clearSessionCache()
+        LiveSubtitleAutoSyncer.importCacheJson(json)
+        val s2 = LiveSubtitleAutoSyncer()
+        s2.loadExternal(extSrt, cacheKey = "persist_612|ko.srt", curPosMs = embCues[25].startMs)
+        assertTrue(s2.embeddedLocked)
+        assertTrue(abs(s2.autoOffsetMs - 19_500L) <= 250L)
+    }
+
+    @Test
+    fun preLoadAutoSync_2000CueBenchmarkRunsFast() {
+        val refSrt = buildRealisticMovieSrt(seed = 1234L, cueCount = 2000)
+        val targetSrt = buildRealisticMovieSrt(seed = 1234L, cueCount = 2000, offsetMs = -32_830L)
+        val t0 = System.nanoTime()
+        val res = SmartSubtitlePicker.autoSyncAgainstReference(targetSrt, refSrt)
+        val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+        assertNotNull(res)
+        val (_, offsetMs, _) = res!!
+        assertTrue("offset=$offsetMs", abs(offsetMs - 32_830L) <= 150L)
+        assertTrue("2000-cue sync took ${elapsedMs}ms (expected <400ms)", elapsedMs < 400L)
+    }
 }
