@@ -20,8 +20,8 @@ android {
         applicationId = "dev.alder"
         minSdk = 23
         targetSdk = 36
-        versionCode = 35
-        versionName = "1.5.26"
+        versionCode = 36
+        versionName = "1.5.27"
         // TVs are ARM; the x86 builds of ffmpeg's native code would only add size.
         ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
     }

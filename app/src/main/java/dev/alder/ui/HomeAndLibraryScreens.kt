@@ -118,46 +118,11 @@ fun HomeScreen(
         loading = true
         error = null
         withContext(Dispatchers.IO) {
-            val savedLib = Stremio.savedLibrary(authKey)
-            if (savedLib != null) {
-                val cw = Library.continueWatching(savedLib)
-                withContext(Dispatchers.Main) {
-                    allLibraryItems = savedLib
-                    continueItems = cw
-                }
-            }
-            val addons = runCatching { Stremio.savedAddons(authKey) ?: Stremio.addons(authKey) }.getOrElse { emptyList() }
-            if (addons.isNotEmpty()) {
-                val catalogs = addons.flatMap { it.catalogs }
+            suspend fun loadCatalogs(list: List<Addon>): List<CatalogRowData> {
+                val cats = list.flatMap { it.catalogs }
                     .filter { it.type in listOf("movie", "series") }
                     .take(12)
-                val cachedRows = catalogs.mapNotNull { cat ->
-                    cat.addon.savedCatalog(cat)?.takeIf { it.isNotEmpty() }?.let { metas ->
-                        CatalogRowData(homeRowName(cat.name), cat.type, metas)
-                    }
-                }
-                if (cachedRows.isNotEmpty()) {
-                    withContext(Dispatchers.Main) {
-                        catalogRows = cachedRows
-                        loading = false
-                    }
-                }
-            }
-
-            // Fresh network load
-            runCatching {
-                val freshLib = Stremio.library(authKey)
-                val cw = Library.continueWatching(freshLib)
-                withContext(Dispatchers.Main) {
-                    allLibraryItems = freshLib
-                    continueItems = cw
-                }
-
-                val freshAddons = Stremio.addons(authKey, refresh = true)
-                val cats = freshAddons.flatMap { it.catalogs }
-                    .filter { it.type in listOf("movie", "series") }
-                    .take(12)
-                val freshRows = coroutineScope {
+                return coroutineScope {
                     cats.map { cat ->
                         async {
                             runCatching { cat.addon.catalog(cat) }.getOrNull()
@@ -166,21 +131,106 @@ fun HomeScreen(
                         }
                     }.awaitAll().filterNotNull()
                 }
-                withContext(Dispatchers.Main) {
-                    if (freshRows.isNotEmpty()) catalogRows = freshRows
-                    loading = false
+            }
+
+            fun handleNoSession(err: Throwable?): Boolean {
+                if (err is Stremio.ApiException && err.code == Stremio.NO_SESSION && profile != null) {
+                    Profiles.markSignedOut(context, profile.id)
+                    context.startActivity(
+                        Intent(context, ProfilesActivity::class.java)
+                            .putExtra("signIn", profile.id)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                    )
+                    return true
                 }
-            }.onFailure { err ->
+                return false
+            }
+
+            val savedLib = Stremio.savedLibrary(authKey)
+            if (savedLib != null) {
+                val cw = Library.continueWatching(savedLib)
+                withContext(Dispatchers.Main) {
+                    allLibraryItems = savedLib
+                    continueItems = cw
+                }
+            }
+
+            val savedAddons = Stremio.savedAddons(authKey).orEmpty()
+            var loadedAnyRows = false
+            if (savedAddons.isNotEmpty()) {
+                val catalogs = savedAddons.flatMap { it.catalogs }
+                    .filter { it.type in listOf("movie", "series") }
+                    .take(12)
+                val cachedRows = catalogs.mapNotNull { cat ->
+                    cat.addon.savedCatalog(cat)?.takeIf { it.isNotEmpty() }?.let { metas ->
+                        CatalogRowData(homeRowName(cat.name), cat.type, metas)
+                    }
+                }
+                if (cachedRows.isNotEmpty()) {
+                    loadedAnyRows = true
+                    withContext(Dispatchers.Main) {
+                        catalogRows = cachedRows
+                        loading = false
+                    }
+                }
+            }
+
+            // Run savedAddons catalogs, fresh library, and fresh addons in parallel so slow/blocked api.strem.io never blocks Home catalogs.
+            coroutineScope {
+                val savedCatalogsJob = if (savedAddons.isNotEmpty()) {
+                    async { loadCatalogs(savedAddons) }
+                } else null
+                val libJob = async { runCatching { Stremio.library(authKey) } }
+                val addonsJob = async { runCatching { Stremio.addons(authKey, refresh = true) } }
+
+                if (savedCatalogsJob != null) {
+                    val liveRows = savedCatalogsJob.await()
+                    if (liveRows.isNotEmpty()) {
+                        loadedAnyRows = true
+                        withContext(Dispatchers.Main) {
+                            catalogRows = liveRows
+                            loading = false
+                        }
+                    }
+                }
+
+                val libResult = libJob.await()
+                val addonsResult = addonsJob.await()
+
+                val noSessionErr = listOfNotNull(libResult.exceptionOrNull(), addonsResult.exceptionOrNull())
+                    .firstOrNull { it is Stremio.ApiException && it.code == Stremio.NO_SESSION }
+                if (noSessionErr != null) {
+                    withContext(Dispatchers.Main) {
+                        loading = false
+                        handleNoSession(noSessionErr)
+                    }
+                    return@coroutineScope
+                }
+
+                libResult.getOrNull()?.let { freshLib ->
+                    val cw = Library.continueWatching(freshLib)
+                    withContext(Dispatchers.Main) {
+                        allLibraryItems = freshLib
+                        continueItems = cw
+                    }
+                }
+
+                addonsResult.getOrNull()?.let { freshAddons ->
+                    if (freshAddons.isNotEmpty()) {
+                        val freshRows = loadCatalogs(freshAddons)
+                        if (freshRows.isNotEmpty()) {
+                            loadedAnyRows = true
+                            withContext(Dispatchers.Main) {
+                                catalogRows = freshRows
+                                loading = false
+                            }
+                        }
+                    }
+                }
+
                 withContext(Dispatchers.Main) {
                     loading = false
-                    if (err is Stremio.ApiException && err.code == Stremio.NO_SESSION && profile != null) {
-                        Profiles.markSignedOut(context, profile.id)
-                        context.startActivity(
-                            Intent(context, ProfilesActivity::class.java)
-                                .putExtra("signIn", profile.id)
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-                        )
-                    } else if (catalogRows.isEmpty() && continueItems.isEmpty()) {
+                    if (!loadedAnyRows && catalogRows.isEmpty() && continueItems.isEmpty()) {
                         error = context.getString(R.string.home_connection_error)
                     }
                 }
@@ -192,7 +242,7 @@ fun HomeScreen(
         if (selectedType == "all") catalogRows
         else catalogRows.filter { it.type == selectedType }
     }
-    val heroEnabled = remember { Settings.heroEnabled(context) }
+    val heroEnabled = Settings.heroEnabled(context)
     val heroItem = remember(filteredRows, heroEnabled) {
         if (heroEnabled) filteredRows.firstOrNull()?.items?.firstOrNull() else null
     }
