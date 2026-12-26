@@ -6,6 +6,7 @@ import android.content.SharedPreferences
 import android.util.Base64
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.text.Normalizer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -22,16 +23,113 @@ object Library {
     private const val WATCHED = 0.7 // stremio-core WATCHED_THRESHOLD_COEF: watched this much, it counts as seen
     private const val CREDITS = 0.9 // CREDITS_THRESHOLD_COEF: stopped past this, it's finished
 
+    private val imdbIdPattern = Regex("^tt\\d+$", RegexOption.IGNORE_CASE)
+    private val yearPattern = Regex("\\b((?:19|20)\\d{2})\\b")
+
+    /** Unicode-safe lowercase title key that preserves Hangul/CJK letters. */
+    fun normalizeTitleKey(name: String?): String {
+        if (name.isNullOrBlank()) return ""
+        val stripped = Normalizer.normalize(name, Normalizer.Form.NFKD)
+            .replace(Regex("\\p{Mn}+"), "")
+        return Normalizer.normalize(stripped, Normalizer.Form.NFC)
+            .lowercase(Locale.ROOT)
+            .replace(Regex("[^\\p{L}\\p{N}]+"), " ")
+            .trim()
+    }
+
+    /** Extracts a canonical lowercase `tt...` IMDb ID from `_id`, `imdb_id`, or `state.video_id`. */
+    fun extractImdbId(item: JSONObject): String? {
+        val videoBase = item.optJSONObject("state")?.text("video_id")?.substringBefore(':')
+        return sequenceOf(item.optString("_id"), item.text("imdb_id"), videoBase)
+            .filterNotNull()
+            .map { it.trim() }
+            .firstOrNull { imdbIdPattern.matches(it) }
+            ?.lowercase(Locale.ROOT)
+    }
+
+    private fun extractYear(item: JSONObject): Int? =
+        sequenceOf(item.optString("year"), item.optString("releaseInfo"))
+            .mapNotNull { yearPattern.find(it)?.groupValues?.get(1)?.toIntOrNull() }
+            .firstOrNull()
+
+    /** True when two library records represent the same movie or series across addon ID namespaces. */
+    fun isSameTitle(a: JSONObject, b: JSONObject): Boolean {
+        val idA = a.optString("_id").trim()
+        val idB = b.optString("_id").trim()
+        if (idA.isNotEmpty() && idA == idB) return true
+
+        val typeA = a.optString("type").ifBlank { "movie" }.lowercase(Locale.ROOT)
+        val typeB = b.optString("type").ifBlank { "movie" }.lowercase(Locale.ROOT)
+        if (typeA != typeB) return false
+
+        val imdbA = extractImdbId(a)
+        val imdbB = extractImdbId(b)
+        if (imdbA != null && imdbB != null) return imdbA == imdbB
+
+        val keyA = normalizeTitleKey(a.optString("name"))
+        val keyB = normalizeTitleKey(b.optString("name"))
+        if (keyA.isEmpty() || keyB.isEmpty() || keyA != keyB) return false
+
+        val yearA = extractYear(a)
+        val yearB = extractYear(b)
+        return yearA == null || yearB == null || kotlin.math.abs(yearA - yearB) <= 1
+    }
+
+    fun findDuplicateAliases(items: List<JSONObject>, target: JSONObject): List<JSONObject> =
+        items.filter { isSameTitle(it, target) }
+
+    /**
+     * Rewinds [target] and every matching duplicate alias in [items], returning cloned entries paired with their
+     * previous `timeOffset` values so a single `saveLibrary` batch removes all copies from Continue Watching.
+     */
+    fun hideMatchingFromContinueWatching(items: List<JSONObject>, target: JSONObject): List<Pair<JSONObject, Long>> {
+        val matches = findDuplicateAliases(items, target)
+            .ifEmpty { listOf(target) }
+            .distinctBy { it.optString("_id") }
+        return matches.map { original ->
+            val clone = JSONObject(original.toString())
+            val prevOffset = hideFromContinueWatching(clone)
+            clone to prevOffset
+        }
+    }
+
+    /** Returns cloned rewound copies of any OTHER alias items in [allItems] that still carry a positive offset. */
+    fun staleDuplicatesToClear(allItems: List<JSONObject>, active: JSONObject): List<JSONObject> {
+        val activeId = active.optString("_id")
+        return allItems
+            .filter {
+                it.optString("_id") != activeId &&
+                    isSameTitle(it, active) &&
+                    it.state.optLong("timeOffset") > 0L
+            }
+            .distinctBy { it.optString("_id") }
+            .map { duplicate ->
+                JSONObject(duplicate.toString()).also(::hideFromContinueWatching)
+            }
+    }
+
     fun continueWatching(
         items: List<JSONObject>,
         unreleased: (JSONObject, String) -> Boolean = { _, _ -> false },
-    ): List<JSONObject> = items
-        .filter { it.optString("type") != "other" && (!it.optBoolean("removed") || it.optBoolean("temp")) }
-        .filter {
-            val videoId = savedVideoId(it)
-            if (nextEpisodePending(it)) !unreleased(it, videoId) else resumeAt(it, videoId) > 0
+    ): List<JSONObject> {
+        val sorted = items
+            .filter { it.optString("type") != "other" && (!it.optBoolean("removed") || it.optBoolean("temp")) }
+            .filter {
+                val videoId = savedVideoId(it)
+                if (nextEpisodePending(it)) !unreleased(it, videoId) else resumeAt(it, videoId) > 0
+            }
+            .sortedWith(
+                compareByDescending<JSONObject> { it.state.text("lastWatched").orEmpty() }
+                    .thenByDescending { if (imdbIdPattern.matches(it.optString("_id").trim())) 1 else 0 }
+            )
+        val out = mutableListOf<JSONObject>()
+        for (item in sorted) {
+            if (out.none { isSameTitle(it, item) }) {
+                out += item
+            }
         }
-        .sortedByDescending { it.state.text("lastWatched") }
+        return out
+    }
 
     /** A title that isn't in the library yet: Stremio keeps those as temporary, hidden items. */
     fun newItem(id: String, type: String, name: String, poster: String?): JSONObject {

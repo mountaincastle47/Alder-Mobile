@@ -84,6 +84,52 @@ class ContinueWatchingTest {
         assertEquals(0, Library.newEpisodeCount("series", false, setOf("s:1:1"), long, "aired", "2026-01-01T00:00:00Z", isAired))
     }
 
+    @Test
+    fun deduplicatesAliasesAndHidesAllDuplicatesTogether() {
+        val tmdbOdyssey = entry("tmdb:1368337", "movie", 1_200_000, 7_200_000).apply {
+            put("name", "The Odyssey")
+            put("removed", false)
+            put("temp", false)
+            state.put("lastWatched", "2026-12-26T02:00:00.000Z")
+        }
+        val imdbOdyssey = entry("tt33764258", "movie", 600_000, 7_200_000).apply {
+            put("name", "The Odyssey")
+            state.put("lastWatched", "2026-12-26T01:00:00.000Z")
+            state.put("watched", "bitfield")
+        }
+        val dune1984 = entry("tt0087182", "movie", 300_000, 8_000_000).apply {
+            put("name", "Dune")
+            put("year", "1984")
+        }
+        val dune2021 = entry("tt1160419", "movie", 400_000, 9_000_000).apply {
+            put("name", "Dune")
+            put("year", "2021")
+        }
+        val squidGame = entry("tmdb:93405", "series", 200_000, 3_600_000).apply {
+            put("name", "오징어 게임")
+        }
+        val parasite = entry("tt10919420", "series", 250_000, 3_600_000).apply {
+            put("name", "기생충")
+        }
+
+        val all = listOf(tmdbOdyssey, imdbOdyssey, dune1984, dune2021, squidGame, parasite)
+        val cw = Library.continueWatching(all)
+        assertEquals(5, cw.size)
+        assertEquals("tmdb:1368337", cw.first().optString("_id"))
+
+        val stale = Library.staleDuplicatesToClear(all, tmdbOdyssey)
+        assertEquals(listOf("tt33764258"), stale.map { it.optString("_id") })
+        assertEquals(0L, stale.first().state.optLong("timeOffset"))
+
+        val hidden = Library.hideMatchingFromContinueWatching(all, tmdbOdyssey)
+        assertEquals(setOf("tmdb:1368337", "tt33764258"), hidden.map { it.first.optString("_id") }.toSet())
+        val updatedById = hidden.associate { it.first.optString("_id") to it.first }
+        assertEquals(false, updatedById["tmdb:1368337"]?.optBoolean("removed"))
+        assertEquals("bitfield", updatedById["tt33764258"]?.state?.optString("watched"))
+        val after = Library.continueWatching(all.map { updatedById[it.optString("_id")] ?: it })
+        assertEquals(4, after.size)
+    }
+
     private fun entry(id: String, type: String, offset: Long, duration: Long) =
         Library.newItem(id, type, id, null).apply {
             state.put("lastWatched", "2026-11-12T12:00:00.000Z")

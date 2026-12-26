@@ -106,6 +106,7 @@ fun HomeScreen(
     val profile = remember { Profiles.active(context) }
 
     var selectedType by remember { mutableStateOf("all") } // "all", "movie", "series"
+    var allLibraryItems by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var continueItems by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var catalogRows by remember { mutableStateOf<List<CatalogRowData>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
@@ -120,7 +121,10 @@ fun HomeScreen(
             val savedLib = Stremio.savedLibrary(authKey)
             if (savedLib != null) {
                 val cw = Library.continueWatching(savedLib)
-                withContext(Dispatchers.Main) { continueItems = cw }
+                withContext(Dispatchers.Main) {
+                    allLibraryItems = savedLib
+                    continueItems = cw
+                }
             }
             val addons = runCatching { Stremio.savedAddons(authKey) ?: Stremio.addons(authKey) }.getOrElse { emptyList() }
             if (addons.isNotEmpty()) {
@@ -144,7 +148,10 @@ fun HomeScreen(
             runCatching {
                 val freshLib = Stremio.library(authKey)
                 val cw = Library.continueWatching(freshLib)
-                withContext(Dispatchers.Main) { continueItems = cw }
+                withContext(Dispatchers.Main) {
+                    allLibraryItems = freshLib
+                    continueItems = cw
+                }
 
                 val freshAddons = Stremio.addons(authKey, refresh = true)
                 val cats = freshAddons.flatMap { it.catalogs }
@@ -495,8 +502,11 @@ fun HomeScreen(
                     modifier = Modifier.clickable {
                         continueActionItem = null
                         Library.markTitleWatched(item)
-                        continueItems = Library.continueWatching(continueItems)
-                        scope.launch(Dispatchers.IO) { runCatching { Stremio.saveLibrary(authKey, listOf(item)) } }
+                        val dupes = Library.staleDuplicatesToClear(allLibraryItems, item)
+                        val updatedById = (listOf(item) + dupes).associateBy { it.optString("_id") }
+                        allLibraryItems = allLibraryItems.map { updatedById[it.optString("_id")] ?: it }
+                        continueItems = Library.continueWatching(allLibraryItems)
+                        scope.launch(Dispatchers.IO) { runCatching { Stremio.saveLibrary(authKey, listOf(item) + dupes) } }
                     },
                 )
                 ListItem(
@@ -505,9 +515,11 @@ fun HomeScreen(
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     modifier = Modifier.clickable {
                         continueActionItem = null
-                        Library.hideFromContinueWatching(item)
-                        continueItems = Library.continueWatching(continueItems)
-                        scope.launch(Dispatchers.IO) { runCatching { Stremio.saveLibrary(authKey, listOf(item)) } }
+                        val updated = Library.hideMatchingFromContinueWatching(allLibraryItems, item).map { it.first }
+                        val updatedById = updated.associateBy { it.optString("_id") }
+                        allLibraryItems = allLibraryItems.map { updatedById[it.optString("_id")] ?: it }
+                        continueItems = Library.continueWatching(allLibraryItems)
+                        scope.launch(Dispatchers.IO) { runCatching { Stremio.saveLibrary(authKey, updated) } }
                     },
                 )
             }

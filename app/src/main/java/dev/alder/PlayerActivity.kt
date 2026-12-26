@@ -987,7 +987,10 @@ class PlayerActivity : AppCompatActivity() {
         }
         libraryItem = snapshot
         Screen.pool.execute {
-            runCatching { Stremio.saveLibrary(key, listOf(snapshot)) }
+            runCatching {
+                val dupes = Library.staleDuplicatesToClear(Stremio.savedLibrary(key).orEmpty(), snapshot)
+                Stremio.saveLibrary(key, listOf(snapshot) + dupes)
+            }
         }
     }
 

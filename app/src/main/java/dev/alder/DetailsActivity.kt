@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RestartAlt
@@ -458,6 +459,26 @@ private fun DetailsScreen(
                                 Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text(stringResource(R.string.action_start_over), maxLines = 1)
+                            }
+                        }
+
+                        val currentLib = libraryItem
+                        if (resumeMs > 0L || (currentLib != null && Library.nextEpisodePending(currentLib))) {
+                            OutlinedButton(
+                                onClick = {
+                                    val target = libraryItem ?: return@OutlinedButton
+                                    val clone = JSONObject(target.toString()).also { Library.hideFromContinueWatching(it) }
+                                    libraryItem = clone
+                                    scope.launch(Dispatchers.IO) {
+                                        val all = Stremio.savedLibrary(authKey).orEmpty()
+                                        val updated = Library.hideMatchingFromContinueWatching(all, target).map { it.first }
+                                        runCatching { Stremio.saveLibrary(authKey, updated) }
+                                    }
+                                },
+                            ) {
+                                Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.action_remove_from_continue), maxLines = 1)
                             }
                         }
 
