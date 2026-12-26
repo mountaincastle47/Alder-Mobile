@@ -15,6 +15,75 @@ data class Marker(
 
 object TimelineMarkers {
 
+    const val SKIP_PROMPT_DURATION_MS = 6_000L
+    const val UP_NEXT_PROMPT_DURATION_MS = 8_000L
+
+    /**
+     * Pause-aware countdown tracker for skip intro/outro and Up Next prompts.
+     * Accumulates elapsed time only while [playing] is true; once [durationMs] elapses
+     * the key is marked dismissed until [resetOnSeek] is called.
+     */
+    class SkipPromptTimer(val durationMs: Long = SKIP_PROMPT_DURATION_MS) {
+        private var activeKey: String? = null
+        private var elapsedMs: Long = 0L
+        private var lastTickMs: Long? = null
+        private val dismissed = mutableSetOf<String>()
+
+        fun onTick(key: String?, playing: Boolean, nowElapsedMs: Long): Boolean {
+            if (key == null) {
+                activeKey = null
+                elapsedMs = 0L
+                lastTickMs = null
+                return false
+            }
+            if (key in dismissed) {
+                if (activeKey == key) {
+                    activeKey = null
+                    elapsedMs = 0L
+                    lastTickMs = null
+                }
+                return false
+            }
+            if (activeKey != key) {
+                activeKey = key
+                elapsedMs = 0L
+                lastTickMs = nowElapsedMs
+                return true
+            }
+            val prev = lastTickMs
+            if (playing && prev != null && nowElapsedMs > prev) {
+                elapsedMs += (nowElapsedMs - prev).coerceAtMost(1_000L)
+            }
+            lastTickMs = nowElapsedMs
+            if (elapsedMs >= durationMs) {
+                dismissed += key
+                activeKey = null
+                elapsedMs = 0L
+                lastTickMs = null
+                return false
+            }
+            return true
+        }
+
+        fun dismiss(key: String?) {
+            if (key != null) dismissed += key
+            if (key == null || activeKey == key) {
+                activeKey = null
+                elapsedMs = 0L
+                lastTickMs = null
+            }
+        }
+
+        fun isDismissed(key: String): Boolean = key in dismissed
+
+        fun resetOnSeek() {
+            activeKey = null
+            elapsedMs = 0L
+            lastTickMs = null
+            dismissed.clear()
+        }
+    }
+
     /**
      * Combines MKV container chapters with IntroDB segments (intro, recap, outro).
      * If an MKV chapter starts within 5 seconds of an IntroDB segment, IntroDB takes precedence.

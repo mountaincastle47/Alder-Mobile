@@ -51,6 +51,7 @@ import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
@@ -205,6 +206,8 @@ class PlayerActivity : AppCompatActivity() {
     private var playWhenReadyState by mutableStateOf(true)
     private var isBufferingState by mutableStateOf(true)
     private var introDbResolved by mutableStateOf(false)
+    private var manualSeekNonce by mutableStateOf(0)
+    private var suppressNextSeekReset = false
     private var durationState by mutableLongStateOf(0L)
     private var positionState by mutableLongStateOf(0L)
     private var statusMessageState by mutableStateOf("")
@@ -548,6 +551,11 @@ class PlayerActivity : AppCompatActivity() {
                 reason: Int,
             ) {
                 if (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) {
+                    if (suppressNextSeekReset) {
+                        suppressNextSeekReset = false
+                    } else {
+                        manualSeekNonce++
+                    }
                     liveAutoSyncer.onSeek()
                     vadAnchorPosMs = -1L
                     vadLastElapsedMs = -1L
@@ -1169,7 +1177,33 @@ class PlayerActivity : AppCompatActivity() {
         val activeMarker = remember(positionState, timelineMarkersState) {
             timelineMarkersState.firstOrNull { m ->
                 val end = m.endMs ?: return@firstOrNull false
-                m.type != MarkerType.CHAPTER && positionState in m.timeMs..end
+                when (m.type) {
+                    MarkerType.INTRO, MarkerType.RECAP -> positionState in m.timeMs until (end - 1_500L)
+                    MarkerType.CREDITS -> positionState in m.timeMs..end
+                    MarkerType.CHAPTER -> false
+                }
+            }
+        }
+
+        val dismissedMarkerStarts = remember(videoId, manualSeekNonce) { mutableStateListOf<Long>() }
+        val isPlayingNow by androidx.compose.runtime.rememberUpdatedState(isPlayingState)
+
+        LaunchedEffect(activeMarker?.timeMs, videoId, manualSeekNonce) {
+            val m = activeMarker ?: return@LaunchedEffect
+            if (m.timeMs in dismissedMarkerStarts) return@LaunchedEffect
+            var elapsedMs = 0L
+            var lastTickMs = android.os.SystemClock.elapsedRealtime()
+            while (elapsedMs < TimelineMarkers.SKIP_PROMPT_DURATION_MS) {
+                delay(200)
+                val nowTickMs = android.os.SystemClock.elapsedRealtime()
+                if (isPlayingNow && nowTickMs > lastTickMs) {
+                    elapsedMs += (nowTickMs - lastTickMs).coerceAtMost(1_000L)
+                }
+                lastTickMs = nowTickMs
+                if (m.timeMs in dismissedMarkerStarts) return@LaunchedEffect
+            }
+            if (m.timeMs !in dismissedMarkerStarts) {
+                dismissedMarkerStarts.add(m.timeMs)
             }
         }
 
@@ -1474,31 +1508,64 @@ class PlayerActivity : AppCompatActivity() {
                 }
             }
 
-            // Skip Intro / Outro Pill (shown even when controls are hidden)
-            if (activeMarker != null && activeMarker.endMs != null && !inPipModeState && !locked) {
-                Button(
-                    onClick = {
-                        val end = activeMarker.endMs
-                        player.seekTo(end)
-                        positionState = end
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = AlderColors.Surface.copy(alpha = 0.9f),
-                        contentColor = AlderColors.Tungsten,
-                    ),
+            // Skip Intro / Outro Pill (auto-hides after 6s of active playback; × dismisses immediately)
+            if (activeMarker != null && activeMarker.endMs != null && activeMarker.timeMs !in dismissedMarkerStarts && !inPipModeState && !locked) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .systemBarsPadding()
                         .padding(end = 24.dp, bottom = if (showControls) 96.dp else 24.dp),
                 ) {
-                    Text(
-                        when (activeMarker.type) {
-                            MarkerType.INTRO -> stringResource(R.string.player_skip_intro)
-                            MarkerType.RECAP -> stringResource(R.string.player_skip_recap)
-                            MarkerType.CREDITS -> stringResource(R.string.player_skip_credits)
-                            MarkerType.CHAPTER -> stringResource(R.string.player_skip)
-                        }
-                    )
+                    Button(
+                        onClick = {
+                            if (activeMarker.timeMs !in dismissedMarkerStarts) {
+                                dismissedMarkerStarts.add(activeMarker.timeMs)
+                            }
+                            suppressNextSeekReset = true
+                            val nextEp = nextEpisode()
+                            if (activeMarker.type == MarkerType.CREDITS && nextEp != null) {
+                                saveProgress(ended = true)
+                                playEpisode(nextEp, binge = true)
+                            } else {
+                                val end = activeMarker.endMs
+                                player.seekTo(end)
+                                positionState = end
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = AlderColors.Surface.copy(alpha = 0.9f),
+                            contentColor = AlderColors.Tungsten,
+                        ),
+                    ) {
+                        Text(
+                            when (activeMarker.type) {
+                                MarkerType.INTRO -> stringResource(R.string.player_skip_intro)
+                                MarkerType.RECAP -> stringResource(R.string.player_skip_recap)
+                                MarkerType.CREDITS -> stringResource(R.string.player_skip_credits)
+                                MarkerType.CHAPTER -> stringResource(R.string.player_skip)
+                            }
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            if (activeMarker.timeMs !in dismissedMarkerStarts) {
+                                dismissedMarkerStarts.add(activeMarker.timeMs)
+                            }
+                        },
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(AlderColors.Base.copy(alpha = 0.8f)),
+                    ) {
+                        Icon(
+                            Icons.Rounded.Close,
+                            contentDescription = stringResource(R.string.action_close),
+                            tint = AlderColors.TextPrimary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
 

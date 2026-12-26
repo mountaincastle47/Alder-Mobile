@@ -102,4 +102,34 @@ class TimelineMarkersTest {
         assertEquals(0L, TimelineMarkers.findPrev(markers, 100_500L)?.timeMs)
         assertEquals(0L, TimelineMarkers.findPrev(markers, 0L)?.timeMs)
     }
+
+    @Test
+    fun testSkipPromptTimerAutoHidePauseDismissAndSeekReset() {
+        val timer = TimelineMarkers.SkipPromptTimer(TimelineMarkers.SKIP_PROMPT_DURATION_MS)
+        assertEquals(6_000L, TimelineMarkers.SKIP_PROMPT_DURATION_MS)
+        assertEquals(8_000L, TimelineMarkers.UP_NEXT_PROMPT_DURATION_MS)
+
+        assertEquals(true, timer.onTick("intro:1000", playing = true, nowElapsedMs = 0L))
+        for (t in 1_000L..5_000L step 1_000L) {
+            assertEquals(true, timer.onTick("intro:1000", playing = true, nowElapsedMs = t))
+        }
+        // Paused for 10s must not expire the prompt
+        for (t in 6_000L..15_000L step 1_000L) {
+            assertEquals(true, timer.onTick("intro:1000", playing = false, nowElapsedMs = t))
+        }
+        assertEquals(false, timer.onTick("intro:1000", playing = true, nowElapsedMs = 16_000L))
+        assertEquals(false, timer.onTick("intro:1000", playing = true, nowElapsedMs = 17_000L))
+
+        val upNextTimer = TimelineMarkers.SkipPromptTimer(TimelineMarkers.UP_NEXT_PROMPT_DURATION_MS)
+        assertEquals(true, upNextTimer.onTick("next_ep", playing = true, nowElapsedMs = 0L))
+        for (t in 1_000L..7_000L step 1_000L) {
+            assertEquals(true, upNextTimer.onTick("next_ep", playing = true, nowElapsedMs = t))
+        }
+        assertEquals(false, upNextTimer.onTick("next_ep", playing = true, nowElapsedMs = 8_000L))
+
+        timer.resetOnSeek()
+        assertEquals(true, timer.onTick("intro:1000", playing = true, nowElapsedMs = 20_000L))
+        timer.dismiss("intro:1000")
+        assertEquals(false, timer.onTick("intro:1000", playing = true, nowElapsedMs = 21_000L))
+    }
 }
