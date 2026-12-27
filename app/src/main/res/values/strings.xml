@@ -279,4 +279,7 @@
     <string name="player_sub_delay_type_title">Set Subtitle Delay (seconds)</string>
     <string name="player_sub_delay_type_hint">e.g. -2.5, +10.3, or 0</string>
     <string name="player_sub_delay_apply">Apply</string>
+    <string name="setting_metadata_language">Metadata language</string>
+    <string name="setting_metadata_language_hint">Language used for TMDB titles, overviews, and episode names</string>
+    <string name="setting_metadata_language_follow">Follow app language</string>
 </resources>

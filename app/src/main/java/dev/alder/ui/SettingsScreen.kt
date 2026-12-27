@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
@@ -65,6 +67,7 @@ import dev.alder.AddonsActivity
 import dev.alder.Crashes
 import dev.alder.ExternalPlayer
 import dev.alder.Languages
+import dev.alder.MetadataLanguages
 import dev.alder.Profiles
 import dev.alder.ProfilesActivity
 import dev.alder.R
@@ -87,10 +90,12 @@ fun SettingsScreen(
     var refreshTick by remember { mutableIntStateOf(0) }
     var activeDialog by remember { mutableStateOf<SettingChoiceSpec?>(null) }
     var showSubLangsDialog by remember { mutableStateOf(false) }
+    var showMetaLangDialog by remember { mutableStateOf(false) }
     var showMdblistDialog by remember { mutableStateOf(false) }
     var checkingUpdate by remember { mutableStateOf(false) }
 
     val appLang = remember(refreshTick) { Settings.appLanguage(context) }
+    val metaLang = remember(refreshTick) { Settings.metadataLanguage(context) }
     val maxHeight = remember(refreshTick) { Settings.maxHeight(context) }
     val maxSizeGb = remember(refreshTick) { Settings.maxSizeGb(context) }
     val hdrPref = remember(refreshTick) { Settings.hdrPref(context) }
@@ -298,6 +303,17 @@ fun SettingsScreen(
                         refreshTick++
                     }
                 },
+            )
+        }
+
+        // Metadata language picker
+        item {
+            val followLabel = stringResource(R.string.setting_metadata_language_follow)
+            SettingsActionCard(
+                icon = Icons.Rounded.Language,
+                title = stringResource(R.string.setting_metadata_language),
+                subtitle = MetadataLanguages.labelFor(metaLang, followLabel),
+                onClick = { showMetaLangDialog = true },
             )
         }
 
@@ -854,6 +870,67 @@ fun SettingsScreen(
             },
             confirmButton = {
                 TextButton(onClick = { activeDialog = null }) {
+                    Text(stringResource(R.string.action_close))
+                }
+            },
+        )
+    }
+
+    if (showMetaLangDialog) {
+        val followLabel = stringResource(R.string.setting_metadata_language_follow)
+        var query by remember { mutableStateOf("") }
+        val filtered = remember(query) { MetadataLanguages.filter(query) }
+        AlertDialog(
+            onDismissRequest = { showMetaLangDialog = false },
+            containerColor = AlderColors.Surface,
+            title = { Text(stringResource(R.string.setting_metadata_language)) },
+            text = {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = stringResource(R.string.setting_metadata_language_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AlderColors.TextSecondary,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        singleLine = true,
+                        placeholder = { Text("Search language…") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 340.dp)) {
+                        items(filtered) { entry ->
+                            val isSelected = entry.tag.equals(metaLang, ignoreCase = true) ||
+                                (entry.tag.isEmpty() && metaLang.isEmpty())
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        Settings.setMetadataLanguage(context, entry.tag)
+                                        refreshTick++
+                                        showMetaLangDialog = false
+                                    }
+                                    .padding(vertical = 10.dp, horizontal = 4.dp),
+                            ) {
+                                Text(
+                                    text = if (entry.tag.isEmpty()) followLabel else entry.label,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = if (isSelected) AlderColors.Tungsten else AlderColors.TextPrimary,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (isSelected) {
+                                    Icon(Icons.Rounded.Check, contentDescription = null, tint = AlderColors.Tungsten)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showMetaLangDialog = false }) {
                     Text(stringResource(R.string.action_close))
                 }
             },

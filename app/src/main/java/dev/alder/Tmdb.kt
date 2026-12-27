@@ -121,7 +121,17 @@ object Tmdb {
     // ---------- Discover: every film and show, by TMDB's discover search ----------
 
     private val pool = java.util.concurrent.Executors.newFixedThreadPool(8)
-    private val language get() = java.util.Locale.getDefault().toLanguageTag()
+    @Volatile private var metadataLanguageOverride: String = ""
+
+    fun setMetadataLanguage(tag: String) {
+        val clean = tag.trim()
+        if (clean != metadataLanguageOverride) {
+            metadataLanguageOverride = clean
+            similarCache.clear()
+        }
+    }
+
+    internal val language: String get() = metadataLanguageOverride.ifEmpty { java.util.Locale.getDefault().toLanguageTag() }
     /** The TV's country, for "On Netflix" (streaming services differ by country); TMDB is told nothing else. */
     val region: String get() = java.util.Locale.getDefault().country.ifEmpty { "US" }
 
@@ -203,8 +213,8 @@ object Tmdb {
 
     private const val MONTH_MS = 30L * 24 * 60 * 60 * 1000
 
-    /** Whether Cinemeta's titles need translating: the app speaks something other than English. */
-    val translates get() = java.util.Locale.getDefault().language != "en"
+    /** Whether Cinemeta's titles need translating: metadata language is not English. */
+    val translates get() = !language.substringBefore('-').equals("en", ignoreCase = true)
 
     /** Fetches for [offline] reads that found nothing on disk; their own threads, so rows waiting on [pool] don't queue behind. */
     private val warmer = java.util.concurrent.Executors.newFixedThreadPool(2)

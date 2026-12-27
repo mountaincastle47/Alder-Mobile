@@ -273,4 +273,7 @@
     <string name="player_sub_delay_type_title">자막 지연 시간 입력 (초)</string>
     <string name="player_sub_delay_type_hint">예: -2.5, +10.3, 0</string>
     <string name="player_sub_delay_apply">적용</string>
+    <string name="setting_metadata_language">메타데이터 언어</string>
+    <string name="setting_metadata_language_hint">TMDB 제목, 줄거리 및 회차 정보에 사용할 언어</string>
+    <string name="setting_metadata_language_follow">앱 언어 따르기</string>
 </resources>

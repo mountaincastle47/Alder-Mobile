@@ -38,6 +38,13 @@ object Settings {
         else androidx.core.os.LocaleListCompat.forLanguageTags(tag)
         androidx.appcompat.app.AppCompatDelegate.setApplicationLocales(list)
     }
+    /** Optional BCP-47 metadata language override for TMDB titles, overviews, and cast; empty follows app language. */
+    fun metadataLanguage(c: Context): String = prefs(c).getString("metadataLanguage", "").orEmpty()
+    fun setMetadataLanguage(c: Context, tag: String) {
+        val clean = tag.trim()
+        prefs(c).edit().putString("metadataLanguage", clean).apply()
+        Tmdb.setMetadataLanguage(clean)
+    }
     fun maxHeight(c: Context) = prefs(c).getInt("maxHeight", 0) // 0: no limit
     fun displayHeight(c: Context) = prefs(c).getInt("displayHeight", 0) // 0: auto
     fun maxSizeGb(c: Context) = prefs(c).getInt("maxSizeGb", 0) // 0: no limit

@@ -13,6 +13,7 @@ class App : android.app.Application() {
                 androidx.core.os.LocaleListCompat.forLanguageTags(savedLang)
             )
         }
+        Tmdb.setMetadataLanguage(Settings.metadataLanguage(this))
         ProgressSaves.init(this)
         Crashes.install(this)
     }
