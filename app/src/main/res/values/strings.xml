@@ -207,6 +207,9 @@
     <string name="settings_sec_playback">Playback &amp; Sources</string>
     <string name="settings_sec_audio_sub">Audio &amp; Subtitles</string>
     <string name="settings_sec_display">Display &amp; Metadata</string>
+    <string name="settings_ui_scale">UI Scale</string>
+    <string name="settings_ui_scale_desc">Change the size of text, apps, and other items</string>
+    <string name="settings_ui_scale_recommended">100% (Recommended)</string>
     <string name="settings_sec_about">About</string>
     <string name="settings_language">Language</string>
     <string name="settings_language_system">System Default</string>

@@ -13,10 +13,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
@@ -31,6 +35,7 @@ import java.util.Locale
 
 object AlderColors {
     var oledEnabled by mutableStateOf(false)
+    var uiScalePercent by mutableIntStateOf(100)
 
     val Base: Color get() = if (oledEnabled) Color(0xFF000000) else Color(0xFF0E0C0A)
     val Surface: Color get() = if (oledEnabled) Color(0xFF000000) else Color(0xFF171411)
@@ -63,11 +68,17 @@ fun alderSansFont(context: Context): FontFamily =
 fun AlderTheme(
     context: Context = androidx.compose.ui.platform.LocalContext.current,
     oledMode: Boolean = Settings.oledMode(context),
+    maxScalePercent: Int = 225,
     content: @Composable () -> Unit,
 ) {
     LaunchedEffect(oledMode) {
         AlderColors.oledEnabled = oledMode
     }
+    LaunchedEffect(context) {
+        AlderColors.uiScalePercent = Settings.uiScalePercent(context)
+    }
+    val baseDensity = LocalDensity.current
+    val effectiveScale = Settings.normalizeUiScale(AlderColors.uiScalePercent).coerceAtMost(maxScalePercent) / 100f
     val serif = alderSerifFont(context)
     val sans = alderSansFont(context)
     val scheme = darkColorScheme(
@@ -103,16 +114,24 @@ fun AlderTheme(
         labelMedium = TextStyle(fontFamily = sans, fontWeight = FontWeight.Medium, fontSize = 11.sp, lineHeight = 16.sp),
         labelSmall = TextStyle(fontFamily = sans, fontWeight = FontWeight.SemiBold, fontSize = 10.sp, lineHeight = 14.sp, letterSpacing = 0.8.sp),
     )
-    MaterialTheme(
-        colorScheme = scheme,
-        typography = typography,
-        content = content,
-    )
+    CompositionLocalProvider(
+        LocalDensity provides Density(
+            density = baseDensity.density * effectiveScale,
+            fontScale = baseDensity.fontScale,
+        )
+    ) {
+        MaterialTheme(
+            colorScheme = scheme,
+            typography = typography,
+            content = content,
+        )
+    }
 }
 
 fun ComponentActivity.setupEdgeToEdgeDark() {
     val oled = Settings.oledMode(this)
     AlderColors.oledEnabled = oled
+    AlderColors.uiScalePercent = Settings.uiScalePercent(this)
     window.decorView.setBackgroundColor(if (oled) AndroidColor.BLACK else 0xFF0E0C0A.toInt())
     enableEdgeToEdge(
         statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),

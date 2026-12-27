@@ -361,7 +361,7 @@ class PlayerActivity : AppCompatActivity() {
         loadLibraryAndSegments()
 
         setContent {
-            AlderTheme {
+            AlderTheme(maxScalePercent = 150) {
                 PlayerScreen()
             }
         }

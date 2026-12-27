@@ -203,6 +203,9 @@
     <string name="settings_blur_thumbs_desc">에피소드 목록에서 스포일러를 방지합니다</string>
     <string name="settings_ratings">평점 표시</string>
     <string name="settings_ratings_both">IMDb 및 Letterboxd</string>
+    <string name="settings_ui_scale">UI 크기 (배율)</string>
+    <string name="settings_ui_scale_desc">텍스트, 앱 및 기타 항목의 크기를 변경합니다</string>
+    <string name="settings_ui_scale_recommended">100% (권장)</string>
     <string name="settings_mdblist_key">MDBList API 키</string>
     <string name="settings_not_set">설정되지 않음</string>
     <string name="settings_configured">설정됨</string>

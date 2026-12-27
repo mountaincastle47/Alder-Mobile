@@ -220,8 +220,16 @@ object Settings {
     fun addonText(c: Context) = prefs(c).getBoolean("addonText", false)
     fun matchFrameRate(c: Context) = prefs(c).getBoolean("matchFrameRate", true)
     fun decodeAudio(c: Context) = prefs(c).getBoolean("decodeAudio", false)
-    /** Settings › Text and poster size, for this TV: 1 is the House Lights size, more makes every screen bigger. */
-    fun uiScale(c: Context) = prefs(c).getInt("uiScale", 100).coerceIn(100, 115) / 100f
+    val UI_SCALE_STEPS = listOf(75, 85, 100, 125, 150, 175, 200, 225)
+    fun normalizeUiScale(pct: Int): Int = pct.coerceIn(75, 225)
+    fun uiScalePercent(c: Context): Int = normalizeUiScale(prefs(c).getInt("uiScale", 100))
+    fun setUiScalePercent(c: Context, pct: Int) {
+        val normalized = normalizeUiScale(pct)
+        prefs(c).edit().putInt("uiScale", normalized).apply()
+        dev.alder.ui.AlderColors.uiScalePercent = normalized
+    }
+    /** Settings › UI Scale, for this device: 1.0 (100%) is the default size. */
+    fun uiScale(c: Context) = uiScalePercent(c) / 100f
     /** Settings › Video player: null plays in Alder, else the package of the video app each source goes to. */
     fun externalPlayer(c: Context) = prefs(c).getString("videoPlayer", "").orEmpty().ifEmpty { null }
     fun clearDialogue(c: Context) = prefs(c).getBoolean("clearDialogue", false)

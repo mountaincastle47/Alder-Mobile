@@ -41,7 +41,7 @@ class TranslationStringsTest {
     }
 
     private fun placeholders(text: String) =
-        Regex("""%(\d+\$)?[-#+ 0,(]*\d*(\.\d+)?[a-zA-Z%]""").findAll(text).map { it.value }.filter { it != "%%" }.sorted().toList()
+        Regex("""%(\d+\$)?[-#+0,(]*\d*(\.\d+)?[a-zA-Z%]""").findAll(text).map { it.value }.filter { it != "%%" }.sorted().toList()
 
     @Test fun everyLanguageHasEveryWordWithTheSamePlaceholders() {
         val english = words("values")

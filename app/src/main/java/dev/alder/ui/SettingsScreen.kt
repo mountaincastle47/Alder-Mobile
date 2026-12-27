@@ -121,6 +121,7 @@ fun SettingsScreen(
     val blurThumbnails = remember(refreshTick) { Settings.blurThumbnails(context) }
     val heroEnabled = remember(refreshTick) { Settings.heroEnabled(context) }
     val oledMode = remember(refreshTick) { Settings.oledMode(context) }
+    val uiScalePercent = remember(refreshTick) { Settings.uiScalePercent(context) }
     val ratingsPref = remember(refreshTick) { Settings.ratings(context) }
     val extPlayer = remember(refreshTick) { Settings.externalPlayer(context) }
     var shareStreams by remember(refreshTick) {
@@ -704,8 +705,29 @@ fun SettingsScreen(
 
         // Display & Ratings
         item {
+            val strUiScale = stringResource(R.string.settings_ui_scale)
+            val strUiScaleDesc = stringResource(R.string.settings_ui_scale_desc)
+            val strUiScaleRec = stringResource(R.string.settings_ui_scale_recommended)
             SettingsSectionTitle(stringResource(R.string.settings_sec_display))
             SettingsGroupCard {
+                SettingValueRow(
+                    title = strUiScale,
+                    subtitle = strUiScaleDesc,
+                    value = if (uiScalePercent == 100) strUiScaleRec else "$uiScalePercent%",
+                    onClick = {
+                        activeDialog = SettingChoiceSpec(
+                            title = strUiScale,
+                            options = Settings.UI_SCALE_STEPS.map { pct ->
+                                pct to if (pct == 100) strUiScaleRec else "$pct%"
+                            },
+                            current = uiScalePercent,
+                        ) { v ->
+                            Settings.setUiScalePercent(context, v as Int)
+                            refreshTick++
+                        }
+                    },
+                )
+                HorizontalDivider(color = AlderColors.Outline)
                 SettingSwitchRow(
                     title = stringResource(R.string.settings_blur_thumbs),
                     subtitle = stringResource(R.string.settings_blur_thumbs_desc),
@@ -1165,7 +1187,12 @@ private fun SettingsActionCard(
 }
 
 @Composable
-private fun SettingValueRow(title: String, value: String, onClick: () -> Unit) {
+private fun SettingValueRow(
+    title: String,
+    value: String,
+    subtitle: String? = null,
+    onClick: () -> Unit,
+) {
     if (value.length > 22) {
         Column(
             modifier = Modifier
@@ -1177,6 +1204,13 @@ private fun SettingValueRow(title: String, value: String, onClick: () -> Unit) {
                 text = title,
                 style = MaterialTheme.typography.bodyLarge,
             )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AlderColors.TextSecondary,
+                )
+            }
             Spacer(Modifier.height(3.dp))
             Text(
                 text = value,
@@ -1193,13 +1227,23 @@ private fun SettingValueRow(title: String, value: String, onClick: () -> Unit) {
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 14.dp),
     ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.bodyLarge,
-            modifier = Modifier.weight(1f),
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AlderColors.TextSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
         Spacer(Modifier.width(12.dp))
         Text(
             text = value,
