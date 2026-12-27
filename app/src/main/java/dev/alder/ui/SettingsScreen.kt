@@ -1193,7 +1193,7 @@ private fun SettingValueRow(
     subtitle: String? = null,
     onClick: () -> Unit,
 ) {
-    if (value.length > 22) {
+    if (AlderColors.uiScalePercent >= 175 || value.length > 22) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
