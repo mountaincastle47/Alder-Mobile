@@ -208,6 +208,9 @@ class PlayerActivity : AppCompatActivity() {
     private var introDbResolved by mutableStateOf(false)
     private var manualSeekNonce by mutableStateOf(0)
     private var suppressNextSeekReset = false
+    private var hardwareVolumeLevel by mutableStateOf<Float?>(null)
+    private var hardwareVolumeMuted by mutableStateOf(false)
+    private var hardwareVolumeTick by mutableStateOf(0)
     private var durationState by mutableLongStateOf(0L)
     private var positionState by mutableLongStateOf(0L)
     private var statusMessageState by mutableStateOf("")
@@ -290,6 +293,35 @@ class PlayerActivity : AppCompatActivity() {
             }
         }
         finish()
+    }
+
+    override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent?): Boolean {
+        if (keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP ||
+            keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN ||
+            keyCode == android.view.KeyEvent.KEYCODE_VOLUME_MUTE
+        ) {
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            if (!am.isVolumeFixed) {
+                val dir = when (keyCode) {
+                    android.view.KeyEvent.KEYCODE_VOLUME_UP -> AudioManager.ADJUST_RAISE
+                    android.view.KeyEvent.KEYCODE_VOLUME_DOWN -> AudioManager.ADJUST_LOWER
+                    else -> AudioManager.ADJUST_TOGGLE_MUTE
+                }
+                am.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, 0)
+                val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                val muted = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                    am.isStreamMute(AudioManager.STREAM_MUSIC) || cur == 0
+                } else {
+                    cur == 0
+                }
+                hardwareVolumeLevel = cur.toFloat() / max.toFloat()
+                hardwareVolumeMuted = muted
+                hardwareVolumeTick++
+                return true
+            }
+        }
+        return super.onKeyDown(keyCode, event)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -1169,8 +1201,15 @@ class PlayerActivity : AppCompatActivity() {
         }
         LaunchedEffect(gestureHud) {
             if (gestureHud != null) {
-                delay(900)
+                delay(VolumeUi.HUD_DURATION_MS)
                 gestureHud = null
+            }
+        }
+
+        LaunchedEffect(hardwareVolumeTick) {
+            val lvl = hardwareVolumeLevel
+            if (hardwareVolumeTick > 0 && lvl != null) {
+                gestureHud = false to if (hardwareVolumeMuted) 0f else lvl
             }
         }
 
@@ -1466,44 +1505,64 @@ class PlayerActivity : AppCompatActivity() {
                 }
             }
 
-            // Brightness / Volume gesture HUD
+            // Stremio-Kai-style Centered Brightness / Volume HUD
             gestureHud?.let { (isBrightness, level) ->
                 val isAuto = isBrightness && level < 0f
+                val pct = VolumeUi.clampPercent(kotlin.math.round(level * 100f).toInt())
+                val isMuted = !isBrightness && (level <= 0.005f || pct <= 0)
                 Surface(
-                    color = AlderColors.Base.copy(alpha = 0.82f),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.align(Alignment.Center),
+                    color = Color(0xC60E1016),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .width(120.dp),
                 ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (isBrightness) {
                             Icon(
-                                imageVector = when {
-                                    isAuto -> Icons.Rounded.BrightnessAuto
-                                    isBrightness -> Icons.Rounded.Brightness6
-                                    level <= 0.005f -> Icons.AutoMirrored.Rounded.VolumeOff
-                                    else -> Icons.AutoMirrored.Rounded.VolumeUp
-                                },
+                                imageVector = if (isAuto) Icons.Rounded.BrightnessAuto else Icons.Rounded.Brightness6,
                                 contentDescription = null,
-                                tint = AlderColors.Tungsten,
+                                tint = Color.White,
+                                modifier = Modifier.size(38.dp),
                             )
-                            Spacer(Modifier.width(10.dp))
-                            Text(
-                                text = if (isAuto) "Auto" else "${kotlin.math.round(level * 100).toInt()}%",
-                                style = MaterialTheme.typography.titleMedium,
+                        } else {
+                            VolumeIconCanvas(
+                                tier = VolumeUi.tier(pct, isMuted),
+                                tint = Color.White,
+                                modifier = Modifier.size(42.dp),
                             )
                         }
                         if (!isAuto) {
-                            Spacer(Modifier.height(8.dp))
-                            androidx.compose.material3.LinearProgressIndicator(
-                                progress = { level.coerceIn(0f, 1f) },
-                                modifier = Modifier.width(110.dp).height(4.dp).clip(CircleShape),
-                                color = AlderColors.Tungsten,
-                                trackColor = AlderColors.SurfaceHighlight,
-                            )
+                            Spacer(Modifier.height(10.dp))
+                            Box(
+                                contentAlignment = Alignment.CenterStart,
+                                modifier = Modifier.fillMaxWidth().height(10.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(3.5.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.22f)),
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(if (isMuted) 0f else (pct / 100f).coerceIn(0f, 1f))
+                                        .height(3.5.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White),
+                                )
+                            }
                         }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = if (isAuto) "Auto" else if (!isBrightness) VolumeUi.formatLabel(pct, isMuted) else "$pct%",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White.copy(alpha = 0.94f),
+                        )
                     }
                 }
             }
@@ -1777,6 +1836,7 @@ class PlayerActivity : AppCompatActivity() {
 
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 TextButton(onClick = { showTracksSheet = true }) {
@@ -1796,6 +1856,27 @@ class PlayerActivity : AppCompatActivity() {
                                     Icon(Icons.Rounded.Tune, contentDescription = null, tint = AlderColors.TextPrimary, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text(stringResource(R.string.details_sources), color = AlderColors.TextPrimary)
+                                }
+                                Spacer(Modifier.weight(1f))
+                                val barVolPct = VolumeUi.percentFromStream(
+                                    audioManager.getStreamVolume(AudioManager.STREAM_MUSIC),
+                                    maxVolume,
+                                )
+                                val barMuted = hardwareVolumeMuted || barVolPct <= 0
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    VolumeIconCanvas(
+                                        tier = VolumeUi.tier(barVolPct, barMuted),
+                                        tint = Color.White.copy(alpha = 0.9f),
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = if (barMuted) "0%" else "$barVolPct%",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color.White.copy(alpha = 0.9f),
+                                    )
                                 }
                             }
                         }
@@ -2242,6 +2323,81 @@ private fun TrackOptionRow(label: String, selected: Boolean, onClick: () -> Unit
         )
         if (selected) {
             Icon(Icons.Rounded.Check, contentDescription = null, tint = AlderColors.Tungsten, modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+@Composable
+private fun VolumeIconCanvas(
+    tier: VolumeUi.VolumeTier,
+    tint: Color,
+    modifier: Modifier = Modifier,
+) {
+    androidx.compose.foundation.Canvas(modifier = modifier) {
+        val s = minOf(size.width, size.height) / 24f
+        val stroke = androidx.compose.ui.graphics.drawscope.Stroke(
+            width = 1.9f * s,
+            cap = androidx.compose.ui.graphics.StrokeCap.Round,
+            join = androidx.compose.ui.graphics.StrokeJoin.Round,
+        )
+        val body = androidx.compose.ui.graphics.Path().apply {
+            moveTo(11f * s, 5f * s)
+            lineTo(6f * s, 9f * s)
+            lineTo(2f * s, 9f * s)
+            lineTo(2f * s, 15f * s)
+            lineTo(6f * s, 15f * s)
+            lineTo(11f * s, 19f * s)
+            close()
+        }
+        drawPath(body, color = tint, style = stroke)
+
+        if (tier == VolumeUi.VolumeTier.MUTED) {
+            drawLine(
+                color = tint,
+                start = androidx.compose.ui.geometry.Offset(16f * s, 9f * s),
+                end = androidx.compose.ui.geometry.Offset(22f * s, 15f * s),
+                strokeWidth = 1.9f * s,
+                cap = androidx.compose.ui.graphics.StrokeCap.Round,
+            )
+            drawLine(
+                color = tint,
+                start = androidx.compose.ui.geometry.Offset(22f * s, 9f * s),
+                end = androidx.compose.ui.geometry.Offset(16f * s, 15f * s),
+                strokeWidth = 1.9f * s,
+                cap = androidx.compose.ui.graphics.StrokeCap.Round,
+            )
+        } else {
+            drawArc(
+                color = tint,
+                startAngle = -45f,
+                sweepAngle = 90f,
+                useCenter = false,
+                topLeft = androidx.compose.ui.geometry.Offset(10.5f * s, 8.3f * s),
+                size = androidx.compose.ui.geometry.Size(5.3f * s, 7.4f * s),
+                style = stroke,
+            )
+            if (tier == VolumeUi.VolumeTier.MEDIUM || tier == VolumeUi.VolumeTier.HIGH) {
+                drawArc(
+                    color = tint,
+                    startAngle = -48f,
+                    sweepAngle = 96f,
+                    useCenter = false,
+                    topLeft = androidx.compose.ui.geometry.Offset(11.5f * s, 5.8f * s),
+                    size = androidx.compose.ui.geometry.Size(7.3f * s, 12.4f * s),
+                    style = stroke,
+                )
+            }
+            if (tier == VolumeUi.VolumeTier.HIGH) {
+                drawArc(
+                    color = tint,
+                    startAngle = -50f,
+                    sweepAngle = 100f,
+                    useCenter = false,
+                    topLeft = androidx.compose.ui.geometry.Offset(12.5f * s, 3.3f * s),
+                    size = androidx.compose.ui.geometry.Size(9.3f * s, 17.4f * s),
+                    style = stroke,
+                )
+            }
         }
     }
 }
