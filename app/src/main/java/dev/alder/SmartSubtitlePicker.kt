@@ -91,6 +91,9 @@ object SmartSubtitlePicker {
         "yts", "yify", "monkee", "monke", "tbs", "kogi", "kraken", "fgt",
         "ion10", "rarbg", "psa", "mzabi", "nosferatu", "framestor", "epsilon",
         "tigole", "qxr", "successfulcrab", "playweb", "hulu", "amzn",
+        "atvp", "dsnp", "nf", "hmax", "pcok", "hone", "sylix", "smurf",
+        "rmteam", "megusta", "nogrp", "bitor", "glhf", "sic", "roen",
+        "strife", "monolith", "vyndros", "d3g", "cinefeel",
         "bone", "ethel", "edith", "naisu", "cakes", "peculate", "ggez", "mixed",
         "kitsune", "subsplease", "erai", "judas", "asw",
     )
@@ -358,6 +361,36 @@ object SmartSubtitlePicker {
             }
         }
         return best
+    }
+
+    /**
+     * Tier 1C consensus reference candidates when no exact hash / Stream / release-group+source
+     * match exists (e.g., Apple TV+ Slow Horses Korean subs with no embedded English track).
+     */
+    fun pickConsensusReferenceCandidates(
+        allSubs: List<Subtitle>,
+        targetUrl: String,
+        originalLang: String?,
+        releaseText: String?,
+        videoId: String?,
+        limit: Int = 3,
+    ): List<Subtitle> {
+        val targetSub = allSubs.firstOrNull { it.url == targetUrl }
+        val origNorm = normalizeLang(originalLang?.ifBlank { "en" } ?: "en").first
+        if (targetSub != null && normalizeLang(targetSub.lang).first == origNorm) {
+            return emptyList()
+        }
+        val badRegex = Regex("\\b(dvdscr|dvd-scr|cam|camrip|hdcam|ts|telesync|r5|xvid|divx|tc|screener|forced|signs|songs)\\b", RegexOption.IGNORE_CASE)
+        val seen = HashSet<String>()
+        val filtered = ArrayList<Subtitle>()
+        for (s in allSubs) {
+            if (s.url.isEmpty() || s.url == targetUrl || !seen.add(s.url)) continue
+            if (normalizeLang(s.lang).first != origNorm) continue
+            val text = listOfNotNull(s.releaseName, s.releaseGroup).joinToString(" ").lowercase(Locale.US)
+            if (text.isNotEmpty() && badRegex.containsMatchIn(text)) continue
+            filtered.add(s)
+        }
+        return rankCandidates(filtered, releaseText, videoId).take(limit.coerceAtLeast(1))
     }
 
     private fun parseSrtTimestampMs(raw: String): Long? {

@@ -137,4 +137,31 @@ class SmartSubtitlePickerTest {
         assertEquals("fr", SmartSubtitlePicker.pickAutoSubtitleGroup(groups, "ko,en,fr", "fr", "kor")?.code)
         assertEquals(null, SmartSubtitlePicker.pickAutoSubtitleGroup(groups, "ko,en,fr", "off", null))
     }
+
+    @Test
+    fun picksCleanOriginalLanguageConsensusRefsForNoHashSlowHorsesCase() {
+        val subs = listOf(
+            Subtitle("https://s/ko1", "kor", "OS", "Slow.Horses.S04E01"),
+            Subtitle("https://s/en-cam", "eng", "OS", "Slow.Horses.S04E01.CAM"),
+            Subtitle("https://s/en1", "eng", "OS", "Slow.Horses.S04E01.ATVP.WEB-DL"),
+            Subtitle("https://s/en2", "eng", "OS", "Slow.Horses.S04E01.WEB-DL"),
+        )
+        val cands = SmartSubtitlePicker.pickConsensusReferenceCandidates(
+            subs,
+            "https://s/ko1",
+            "en",
+            "Slow.Horses.S04E01.2160p.ATVP.WEB-DL.DDP5.1-FLUX",
+            "tt5875444:4:1",
+        )
+        assertEquals(listOf("https://s/en1", "https://s/en2"), cands.map { it.url })
+        assertTrue(
+            SmartSubtitlePicker.pickConsensusReferenceCandidates(
+                subs,
+                "https://s/en1",
+                "en",
+                "Slow.Horses.S04E01",
+                "tt5875444:4:1",
+            ).isEmpty()
+        )
+    }
 }
