@@ -392,6 +392,8 @@ Final line before 5m53s credits
     fun preLoadAutoSync_2000CueBenchmarkRunsFast() {
         val refSrt = buildRealisticMovieSrt(seed = 1234L, cueCount = 2000)
         val targetSrt = buildRealisticMovieSrt(seed = 1234L, cueCount = 2000, offsetMs = -32_830L)
+        // Warm up JIT once so cold CI runners measure true hot-path speed
+        SmartSubtitlePicker.autoSyncAgainstReference(targetSrt, refSrt)
         val t0 = System.nanoTime()
         val res = SmartSubtitlePicker.autoSyncAgainstReference(targetSrt, refSrt)
         val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
@@ -399,5 +401,26 @@ Final line before 5m53s credits
         val (_, offsetMs, _) = res!!
         assertTrue("offset=$offsetMs", abs(offsetMs - 32_830L) <= 20L)
         assertTrue("2000-cue sync took ${elapsedMs}ms (expected <400ms)", elapsedMs < 400L)
+    }
+
+    @Test
+    fun pickBestReference_tier1bExactReleaseFallbackAndRejectsMismatch() {
+        val subs = listOf(
+            Subtitle("https://s/target", "kor", "OS", releaseName = "Movie.1080p.WEBRip.YTS.srt", matchType = "i"),
+            Subtitle("https://s/mismatch", "eng", "OS", releaseName = "Movie.1080p.BluRay.SPARKS.srt", matchType = "i"),
+            Subtitle("https://s/exact", "eng", "OS", releaseName = "Movie.1080p.WEB-DL.NTb.srt", matchType = "i"),
+        )
+        assertEquals(
+            "https://s/exact",
+            SmartSubtitlePicker.pickBestReference(subs, "https://s/target", "Movie.2160p.WEB-DL.NTb.mkv", "tt123")?.url,
+        )
+        assertNull(
+            SmartSubtitlePicker.pickBestReference(subs, "https://s/target", "Movie.1080p.WEB-DL.UNKNOWN.mkv", "tt123"),
+        )
+        val withHash = subs + Subtitle("https://s/hash", "eng", "OS", matchType = "h")
+        assertEquals(
+            "https://s/hash",
+            SmartSubtitlePicker.pickBestReference(withHash, "https://s/target", "Movie.2160p.WEB-DL.NTb.mkv", "tt123")?.url,
+        )
     }
 }

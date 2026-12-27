@@ -91,7 +91,31 @@ object SmartSubtitlePicker {
         "yts", "yify", "monkee", "monke", "tbs", "kogi", "kraken", "fgt",
         "ion10", "rarbg", "psa", "mzabi", "nosferatu", "framestor", "epsilon",
         "tigole", "qxr", "successfulcrab", "playweb", "hulu", "amzn",
+        "bone", "ethel", "edith", "naisu", "cakes", "peculate", "ggez", "mixed",
+        "kitsune", "subsplease", "erai", "judas", "asw",
     )
+
+    private val strictSourceTokens = listOf(
+        "web-dl", "webdl", "webrip", "bluray", "blu-ray", "remux", "hdtv",
+    )
+
+    private fun matchKnownGroup(text: String): String? {
+        val toks = text.lowercase(Locale.US).split(Regex("[^a-z0-9]+"))
+        for (t in toks) {
+            if (t.length >= 2 && t in knownGroups) return t
+        }
+        return null
+    }
+
+    private fun matchKnownSource(text: String): String? {
+        val lower = text.lowercase(Locale.US)
+        val toks = lower.split(Regex("[^a-z0-9]+")).filter { it.length >= 2 }.toSet()
+        for (src in strictSourceTokens) {
+            val clean = src.replace("-", "")
+            if (src in lower || clean in toks) return clean
+        }
+        return null
+    }
 
     private val sources = listOf(
         "web-dl", "webdl", "webrip", "bluray", "blu-ray", "remux",
@@ -273,9 +297,11 @@ object SmartSubtitlePicker {
         .map { it.first }
 
     /**
-     * ONLY returns a guaranteed video-matched reference (`m == "h"` exact OpenSubtitles hash match
-     * or inline `"Stream"` subtitle). Never trusts unverified `m == "i"` IMDb subtitles, which can
-     * belong to a different release cut; runtime live auto-sync handles those accurately instead.
+     * Pick the best reference subtitle across ALL languages for pre-load cross-correlation:
+     * Priority 1: `m == "h"` exact OpenSubtitles hash match.
+     * Priority 2: Inline `"Stream"` subtitle bundled with the stream itself.
+     * Priority 3 (strict Tier-1B): exact release-group AND exact source match (only when
+     * target is NOT already `m == "h"` and does NOT already match both group and source).
      */
     fun pickBestReference(
         allSubs: List<Subtitle>,
@@ -285,7 +311,53 @@ object SmartSubtitlePicker {
         videoFps: Double? = null,
     ): Subtitle? {
         allSubs.firstOrNull { it.url != targetUrl && it.matchType.equals("h", true) }?.let { return it }
-        return allSubs.firstOrNull { it.url != targetUrl && it.addon == "Stream" }
+        allSubs.firstOrNull { it.url != targetUrl && it.addon == "Stream" }?.let { return it }
+
+        val streamText = releaseText?.lowercase(Locale.US) ?: return null
+        val streamGrp = matchKnownGroup(streamText) ?: return null
+        val streamSrc = matchKnownSource(streamText) ?: return null
+
+        val targetSub = allSubs.firstOrNull { it.url == targetUrl }
+        if (targetSub != null) {
+            if (targetSub.matchType.equals("h", true)) return null
+            val tgtText = listOfNotNull(targetSub.releaseName, targetSub.releaseGroup)
+                .joinToString(" ")
+                .lowercase(Locale.US)
+            if (matchKnownGroup(tgtText) == streamGrp && matchKnownSource(tgtText) == streamSrc) {
+                return null
+            }
+        }
+
+        val epParts = videoId?.split(':')
+        val expectedS = if (epParts != null && epParts.size >= 3) epParts[epParts.size - 2].toIntOrNull() else null
+        val expectedE = if (epParts != null && epParts.size >= 3) epParts[epParts.size - 1].toIntOrNull() else null
+        val epRegex = Regex("s(\\d{1,2})e(\\d{1,2})", RegexOption.IGNORE_CASE)
+        val lowSrcRegex = Regex("\\b(dvdscr|dvd-scr|cam|camrip|hdcam|ts|telesync|r5|xvid|divx|tc|screener)\\b", RegexOption.IGNORE_CASE)
+
+        var best: Subtitle? = null
+        var bestScore = Int.MIN_VALUE
+        for (s in allSubs) {
+            if (s.url == targetUrl) continue
+            val subText = listOfNotNull(s.releaseName, s.releaseGroup)
+                .joinToString(" ")
+                .lowercase(Locale.US)
+            if (subText.isEmpty() || lowSrcRegex.containsMatchIn(subText)) continue
+            if (matchKnownGroup(subText) != streamGrp || matchKnownSource(subText) != streamSrc) continue
+            if (expectedS != null && expectedE != null) {
+                val m = epRegex.find(subText)
+                if (m != null) {
+                    val ss = m.groupValues[1].toIntOrNull()
+                    val ee = m.groupValues[2].toIntOrNull()
+                    if (ss != expectedS || ee != expectedE) continue
+                }
+            }
+            val sc = scoreCandidate(s, releaseText, videoId, videoFps)
+            if (sc > bestScore) {
+                bestScore = sc
+                best = s
+            }
+        }
+        return best
     }
 
     private fun parseSrtTimestampMs(raw: String): Long? {
@@ -447,8 +519,8 @@ object SmartSubtitlePicker {
     fun computeOpenSubtitlesHash(url: String, headers: Map<String, String> = emptyMap()): Pair<String, Long>? {
         if (!url.startsWith("http://") && !url.startsWith("https://")) return null
         return runCatching {
-            fun fetchRange(range: String): Triple<Int, String?, ByteArray>? {
-                val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+            fun fetchRange(targetUrl: String, range: String): Triple<String, String?, ByteArray>? {
+                val conn = java.net.URL(targetUrl).openConnection() as java.net.HttpURLConnection
                 conn.connectTimeout = 1_800
                 conn.readTimeout = 1_800
                 conn.instanceFollowRedirects = true
@@ -456,10 +528,11 @@ object SmartSubtitlePicker {
                 conn.setRequestProperty("Range", range)
                 headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
                 val code = conn.responseCode
-                if (code !in 200..299 && code != 206) {
+                if (code != 206) {
                     conn.disconnect()
                     return null
                 }
+                val finalUrl = conn.url?.toString() ?: targetUrl
                 val contentRange = conn.getHeaderField("Content-Range")
                 val bytes = conn.inputStream.use { input ->
                     val out = java.io.ByteArrayOutputStream()
@@ -472,17 +545,17 @@ object SmartSubtitlePicker {
                     out.toByteArray()
                 }
                 conn.disconnect()
-                return Triple(code, contentRange, bytes)
+                return Triple(finalUrl, contentRange, bytes)
             }
 
-            val (_, cr, head) = fetchRange("bytes=0-65535") ?: return@runCatching null
+            val (finalUrl, cr, head) = fetchRange(url, "bytes=0-65535") ?: return@runCatching null
             if (head.size < 65_536) return@runCatching null
             val totalSize = cr?.substringAfterLast('/')?.trim()?.toLongOrNull() ?: return@runCatching null
             if (totalSize < 131_072L) return@runCatching null
 
             val tailStart = totalSize - 65_536L
             val tailEnd = totalSize - 1L
-            val (_, _, tail) = fetchRange("bytes=$tailStart-$tailEnd") ?: return@runCatching null
+            val (_, _, tail) = fetchRange(finalUrl, "bytes=$tailStart-$tailEnd") ?: return@runCatching null
             if (tail.size < 65_536) return@runCatching null
 
             computeHashFromChunks(totalSize, head, tail) to totalSize
@@ -677,11 +750,20 @@ object SmartSubtitlePicker {
                 while (j < rCues.size && rCues[j].first <= ts + maxShift + 5_000L) {
                     val (rs, re) = rCues[j]
                     val rm = (rs + re) / 2L
-                    for ((diff, w) in arrayOf((rs - ts) to 2.0, (rm - tm) to 1.5, (re - te) to 1.0)) {
-                        if (abs(diff) <= maxShift) {
-                            val idx = ((diff + maxShift + binMs / 2L) / binMs).toInt()
-                            if (idx in 0 until numBins) bins[idx] += w
-                        }
+                    val d1 = rs - ts
+                    if (d1 >= -maxShift && d1 <= maxShift) {
+                        val idx1 = ((d1 + maxShift + 50L) / binMs).toInt()
+                        if (idx1 >= 0 && idx1 < numBins) bins[idx1] += 2.0
+                    }
+                    val d2 = rm - tm
+                    if (d2 >= -maxShift && d2 <= maxShift) {
+                        val idx2 = ((d2 + maxShift + 50L) / binMs).toInt()
+                        if (idx2 >= 0 && idx2 < numBins) bins[idx2] += 1.5
+                    }
+                    val d3 = re - te
+                    if (d3 >= -maxShift && d3 <= maxShift) {
+                        val idx3 = ((d3 + maxShift + 50L) / binMs).toInt()
+                        if (idx3 >= 0 && idx3 < numBins) bins[idx3] += 1.0
                     }
                     j++
                 }
