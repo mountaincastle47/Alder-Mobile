@@ -467,7 +467,9 @@ class PlayerActivity : AppCompatActivity() {
         }.setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
 
         val loadControlBuilder = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(120_000, 300_000, 1_500, 3_000)
+            .setBufferDurationsMs(180_000, 600_000, 1_500, 2_500)
+            .setBackBuffer(180_000, true)
+            .setPrioritizeTimeOverSizeThresholds(false)
         bufferBytesFor(Runtime.getRuntime().maxMemory())?.let { bytes ->
             loadControlBuilder.setTargetBufferBytes(bytes)
         }
@@ -778,6 +780,8 @@ class PlayerActivity : AppCompatActivity() {
                 videoFps = videoFps,
                 skipUrls = skipUrls,
                 referenceUrl = refSubUrl,
+                allSubsForConsensus = addonSubtitlesState,
+                titleName = titleName,
             )
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
@@ -906,23 +910,43 @@ class PlayerActivity : AppCompatActivity() {
                         if (remembered == "off" || !Settings.subtitles(this@PlayerActivity)) {
                             autoAppliedTitleSub = true
                         } else {
-                            val activeEmbLang = if (remembered != null) {
-                                null
+                            val prefCodes = if (remembered != null) {
+                                listOf(SmartSubtitlePicker.normalizeLang(remembered).first)
                             } else {
-                                currentTracksState.groups
-                                    .firstOrNull { it.type == C.TRACK_TYPE_TEXT && it.isSelected }
-                                    ?.getTrackFormat(0)
-                                    ?.language
+                                wantSubsCsv.split(',', ';')
+                                    .map { SmartSubtitlePicker.normalizeLang(it.trim()).first }
+                                    .filter { it.isNotEmpty() && it != "und" }
                             }
-                            val grp = SmartSubtitlePicker.pickAutoSubtitleGroup(
-                                langGroups = SmartSubtitlePicker.groupByLanguage(subs, wantSubsCsv),
-                                preferredLangsCsv = wantSubsCsv,
-                                rememberedSubLang = remembered,
-                                activeEmbeddedLang = activeEmbLang,
-                            )
-                            autoAppliedTitleSub = true
-                            if (grp != null) {
-                                pickBestSubtitleForLanguage(grp, emptySet(), persistRemember = false)
+                            val embeddedMatch = currentTracksState.groups.firstOrNull { g ->
+                                g.type == C.TRACK_TYPE_TEXT && g.getTrackFormat(0).language?.let { lang ->
+                                    SmartSubtitlePicker.normalizeLang(lang).first in prefCodes
+                                } == true
+                            }
+                            if (embeddedMatch != null) {
+                                autoAppliedTitleSub = true
+                                trackSelector.parameters = trackSelector.buildUponParameters()
+                                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                    .setOverrideForType(TrackSelectionOverride(embeddedMatch.mediaTrackGroup, 0))
+                                    .build()
+                            } else {
+                                val activeEmbLang = if (remembered != null) {
+                                    null
+                                } else {
+                                    currentTracksState.groups
+                                        .firstOrNull { it.type == C.TRACK_TYPE_TEXT && it.isSelected }
+                                        ?.getTrackFormat(0)
+                                        ?.language
+                                }
+                                val grp = SmartSubtitlePicker.pickAutoSubtitleGroup(
+                                    langGroups = SmartSubtitlePicker.groupByLanguage(subs, wantSubsCsv),
+                                    preferredLangsCsv = wantSubsCsv,
+                                    rememberedSubLang = remembered,
+                                    activeEmbeddedLang = activeEmbLang,
+                                )
+                                autoAppliedTitleSub = true
+                                if (grp != null) {
+                                    pickBestSubtitleForLanguage(grp, emptySet(), persistRemember = false)
+                                }
                             }
                         }
                     }
@@ -1132,7 +1156,15 @@ class PlayerActivity : AppCompatActivity() {
         val edgeDeadZone = remember(density) { with(density) { 44.dp.toPx() } }
         var isScrubbing by remember { mutableStateOf(false) }
         var scrubPosition by remember { mutableLongStateOf(0L) }
-        var playbackSpeed by remember { mutableFloatStateOf(1f) }
+        var playbackSpeed by remember {
+            val saved = Settings.titleChoice(context, metaId)?.speed ?: 1f
+            mutableFloatStateOf(if (saved > 0.1f && saved <= 4f) saved else 1f)
+        }
+        LaunchedEffect(Unit) {
+            if (::player.isInitialized && abs(playbackSpeed - 1f) > 0.01f) {
+                player.setPlaybackSpeed(playbackSpeed)
+            }
+        }
         var clearDialogue by remember { mutableStateOf(Settings.clearDialogue(context)) }
         var subPositionPct by remember { mutableIntStateOf(Settings.subtitlePosition(context)) }
         val autoSkippedMarkers = remember(videoId) { mutableStateListOf<Long>() }
@@ -1844,6 +1876,31 @@ class PlayerActivity : AppCompatActivity() {
                                     Spacer(Modifier.width(6.dp))
                                     Text(stringResource(R.string.player_audio_subtitles), color = AlderColors.TextPrimary)
                                 }
+                                if (addonSubtitlesState.isNotEmpty() || currentTracksState.groups.any { it.type == C.TRACK_TYPE_TEXT }) {
+                                    TextButton(
+                                        onClick = {
+                                            val wantCsv = Settings.subtitleLanguagesCsv(this@PlayerActivity)
+                                            val activeCode = selectedSubLangCodeState
+                                                ?: selectedAddonSubtitleState?.lang?.let { SmartSubtitlePicker.normalizeLang(it).first }
+                                                ?: currentTracksState.groups.firstOrNull { it.type == C.TRACK_TYPE_TEXT && it.isSelected }?.getTrackFormat(0)?.language?.let { SmartSubtitlePicker.normalizeLang(it).first }
+                                                ?: Settings.titleSubLang(this@PlayerActivity, metaId)?.takeIf { it != "off" }
+                                                ?: SmartSubtitlePicker.normalizeLang(wantCsv.split(',', ';').firstOrNull().orEmpty()).first
+                                            val groups = SmartSubtitlePicker.groupByLanguage(addonSubtitlesState, wantCsv)
+                                            val grp = groups.firstOrNull { it.code == activeCode }
+                                            if (grp != null && grp.candidates.size > 1) {
+                                                pickBestSubtitleForLanguage(grp, triedSubUrlsState)
+                                            } else {
+                                                android.widget.Toast.makeText(
+                                                    this@PlayerActivity,
+                                                    getString(R.string.player_no_alt_subs),
+                                                    android.widget.Toast.LENGTH_SHORT,
+                                                ).show()
+                                            }
+                                        },
+                                    ) {
+                                        Text(stringResource(R.string.player_next_sub), color = AlderColors.TextPrimary)
+                                    }
+                                }
                                 TextButton(
                                     onClick = {
                                         val pickIntent = Intent(this@PlayerActivity, StreamsActivity::class.java)
@@ -1929,6 +1986,9 @@ class PlayerActivity : AppCompatActivity() {
                         liveAutoSyncer.forceResync()
                         configureAutoSyncAnchor(player.currentTracks)
                         externalSubLinesState = liveAutoSyncer.activeLinesAt(player.currentPosition.coerceAtLeast(0L))
+                    } else {
+                        textRenderer?.offsetUs = 0L
+                        subAutoSyncStatusState = "Embedded subtitle (in sync)"
                     }
                 },
                 onSelectAudio = { group ->
@@ -1994,6 +2054,7 @@ class PlayerActivity : AppCompatActivity() {
                 onSelectSpeed = { speed ->
                     playbackSpeed = speed
                     player.setPlaybackSpeed(speed)
+                    Settings.pickedInPlayer(this, metaId, speed = speed)
                 },
                 onToggleDialogue = { on ->
                     clearDialogue = on

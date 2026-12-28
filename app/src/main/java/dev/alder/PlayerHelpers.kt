@@ -260,5 +260,5 @@ internal fun resizeModeFor(fit: String) = when (fit) {
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal fun bufferBytesFor(maxHeap: Long): Int? {
     val mb = 1024L * 1024
-    return (maxHeap - 250 * mb).coerceAtMost(200 * mb).takeIf { it > DefaultLoadControl.DEFAULT_VIDEO_BUFFER_SIZE }?.toInt()
+    return (maxHeap - 160 * mb).coerceAtMost(350 * mb).takeIf { it > DefaultLoadControl.DEFAULT_VIDEO_BUFFER_SIZE }?.toInt()
 }

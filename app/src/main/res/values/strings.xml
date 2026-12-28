@@ -53,6 +53,8 @@
     <string name="streams_tag_p2p" translatable="false">P2P</string>
     <string name="player_next_episode">Next episode</string>
     <string name="player_audio_subtitles">Audio &amp; subtitles</string>
+    <string name="player_next_sub">Next Sub</string>
+    <string name="player_no_alt_subs">No other subtitle files in this language</string>
     <string name="player_speed">Playback speed</string>
     <string name="player_live">Live</string>
     <!-- Settings -->

@@ -118,6 +118,8 @@
     <string name="addons_move_up">위로 이동</string>
     <string name="addons_move_down">아래로 이동</string>
     <string name="player_starting_torrent">토렌트 준비 중…</string>
+    <string name="player_next_sub">다음 자막</string>
+    <string name="player_no_alt_subs">이 언어의 다른 자막 파일이 없습니다</string>
     <string name="player_loading_stream">스트림 불러오는 중…</string>
     <string name="player_playback_failed">재생에 실패했습니다</string>
     <string name="player_open_failed">스트림을 열 수 없습니다</string>

@@ -237,12 +237,17 @@ object SmartSubtitlePicker {
         releaseText: String?,
         videoId: String?,
         videoFps: Double? = null,
+        titleName: String? = null,
     ): Int {
         var score = 0
-        if (sub.matchType.equals("h", ignoreCase = true)) score += 500
+        val isHash = sub.matchType.equals("h", ignoreCase = true)
+        if (isHash) score += 500
         if (sub.addon == "Stream") score += 180
 
-        val subText = listOfNotNull(sub.releaseName, sub.releaseGroup)
+        val urlTail = runCatching {
+            java.net.URLDecoder.decode(sub.url.substringBefore('?').substringAfterLast('/'), "UTF-8")
+        }.getOrDefault(sub.url.substringBefore('?').substringAfterLast('/'))
+        val subText = listOfNotNull(sub.releaseName, sub.releaseGroup, urlTail)
             .joinToString(" ")
             .lowercase(Locale.US)
         val streamText = (releaseText ?: "").lowercase(Locale.US)
@@ -267,15 +272,33 @@ object SmartSubtitlePicker {
             score += overlap.coerceAtMost(120)
         }
 
+        if (!isHash && !titleName.isNullOrBlank()) {
+            val stop = setOf("the", "and", "for", "with", "from", "of", "in", "on", "at", "to", "a", "an")
+            val tToks = titleName.lowercase(Locale.US).replace(Regex("[^a-z0-9\\s]"), " ")
+                .split(Regex("\\s+")).filter { it.length >= 2 && it !in stop }
+            val nMeta = listOfNotNull(sub.releaseName, sub.releaseGroup).joinToString(" ").lowercase(Locale.US)
+            val nToks = nMeta.replace(Regex("[^a-z0-9\\s]"), " ")
+                .split(Regex("\\s+")).filter { it.length >= 2 && it !in stop }.toSet()
+            if (tToks.size >= 2 && nToks.size >= 2 && tToks.none { it in nToks }) {
+                score -= 1_500
+            }
+        }
+
         if (videoId != null && videoId.contains(':')) {
             val parts = videoId.split(':')
-            val s = parts.getOrNull(1)?.toIntOrNull()
-            val e = parts.getOrNull(2)?.toIntOrNull()
-            val m = epRegex.find(subText)
-            if (s != null && e != null && m != null) {
-                val subS = m.groupValues[1].toIntOrNull()
-                val subE = m.groupValues[2].toIntOrNull()
-                score += if (subS == s && subE == e) 100 else -150
+            val s = parts.getOrNull(parts.size - 2)?.toIntOrNull()
+            val e = parts.getOrNull(parts.size - 1)?.toIntOrNull()
+            val m = epRegex.find(subText) ?: Regex("\\b(\\d{1,2})x(\\d{1,4})\\b", RegexOption.IGNORE_CASE).find(subText)
+            if (s != null && e != null) {
+                if (m != null) {
+                    val subS = m.groupValues[1].toIntOrNull()
+                    val subE = m.groupValues[2].toIntOrNull()
+                    score += if (subS == s && subE == e) 200 else -10_000
+                } else {
+                    val sm = Regex("\\b(?:season[\\s._-]*(\\d{1,2})|s(\\d{2}))\\b", RegexOption.IGNORE_CASE).find(subText)
+                    val subS = sm?.let { (it.groupValues[1].ifEmpty { it.groupValues[2] }).toIntOrNull() }
+                    if (subS != null && subS != s) score -= 10_000
+                }
             }
         }
 
@@ -294,10 +317,14 @@ object SmartSubtitlePicker {
         releaseText: String?,
         videoId: String?,
         videoFps: Double? = null,
-    ): List<Subtitle> = subs
-        .mapIndexed { idx, s -> Triple(s, idx, scoreCandidate(s, releaseText, videoId, videoFps)) }
-        .sortedWith(compareByDescending<Triple<Subtitle, Int, Int>> { it.third }.thenBy { it.second })
-        .map { it.first }
+        titleName: String? = null,
+    ): List<Subtitle> {
+        val scored = subs.mapIndexed { idx, s -> Triple(s, idx, scoreCandidate(s, releaseText, videoId, videoFps, titleName)) }
+        val filtered = if (scored.any { it.third > -5_000 }) scored.filter { it.third > -5_000 } else scored
+        return filtered
+            .sortedWith(compareByDescending<Triple<Subtitle, Int, Int>> { it.third }.thenBy { it.second })
+            .map { it.first }
+    }
 
     /**
      * Pick the best reference subtitle across ALL languages for pre-load cross-correlation:
@@ -432,6 +459,25 @@ object SmartSubtitlePicker {
         return "%02d:%02d:%02d.%03d".format(Locale.US, h, m, s, rem)
     }
 
+    fun validateTargetScript(text: String, lang: String?): Boolean {
+        if (lang.isNullOrBlank()) return true
+        val base = lang.trim().lowercase(Locale.US).split('-', '_').first()
+        val letters = text.count { it.isLetter() }
+        if (letters < 50) return true
+        val rangeCheck: (Char) -> Boolean = when (base) {
+            "ko", "kor", "korean" -> { c -> c in '\uAC00'..'\uD7A3' || c in '\u3131'..'\u318E' }
+            "ja", "jpn", "japanese" -> { c -> c in '\u3040'..'\u30FF' || c in '\u4E00'..'\u9FFF' }
+            "zh", "zho", "chi", "chinese", "chs", "cht" -> { c -> c in '\u4E00'..'\u9FFF' }
+            "ru", "rus", "uk", "ukr", "bg" -> { c -> c in '\u0400'..'\u04FF' }
+            "ar", "ara", "fa", "per" -> { c -> c in '\u0600'..'\u06FF' }
+            "th", "tha" -> { c -> c in '\u0E00'..'\u0E7F' }
+            "he", "heb" -> { c -> c in '\u0590'..'\u05FF' }
+            "el", "gre", "ell" -> { c -> c in '\u0370'..'\u03FF' }
+            else -> return true
+        }
+        return text.count(rangeCheck) >= 5
+    }
+
     fun verifyAndPrepare(
         bytes: ByteArray,
         videoDurationMs: Long = 0L,
@@ -453,11 +499,15 @@ object SmartSubtitlePicker {
         if ("[script info]" in lower && "dialogue:" in lower) {
             val cues = decoded.lineSequence().count { it.trimStart().lowercase(Locale.US).startsWith("dialogue:") }
             if (cues < 5) return Result.failure(IllegalArgumentException("Too few ASS cues ($cues)"))
+            if (!validateTargetScript(decoded, lang)) return Result.failure(IllegalArgumentException("Script mismatch for $lang"))
             return Result.success(VerifiedSub("ass", decoded, cues, null))
         }
 
         val isSmi = "<sami" in lower || "<sync " in lower
         val normalized = if (isSmi) SmiConverter.toSrt(decoded) else decoded
+        if (!validateTargetScript(normalized, lang)) {
+            return Result.failure(IllegalArgumentException("Script mismatch for $lang"))
+        }
         val isVtt = !isSmi && trimmed.startsWith("WEBVTT")
         val ext = if (isVtt) "vtt" else "srt"
 
@@ -952,8 +1002,11 @@ object SmartSubtitlePicker {
         videoFps: Double? = null,
         skipUrls: Set<String> = emptySet(),
         referenceUrl: String? = null,
+        allSubsForConsensus: List<Subtitle> = emptyList(),
+        originalLang: String? = null,
+        titleName: String? = null,
     ): PickedSubtitle? {
-        val rankedAll = rankCandidates(candidates, releaseText, videoId, videoFps)
+        val rankedAll = rankCandidates(candidates, releaseText, videoId, videoFps, titleName)
         val filtered = rankedAll.filterNot { it.url in skipUrls }.ifEmpty { rankedAll }
         val outDir = File(cacheDir, "verified_subs").apply { mkdirs() }
 
@@ -981,24 +1034,30 @@ object SmartSubtitlePicker {
             val bytes = (if (rawUrl != candidate.url) downloadBytes(rawUrl) ?: downloadBytes(candidate.url) else downloadBytes(candidate.url)) ?: continue
             var verified = verifyAndPrepare(bytes, videoDurationMs, videoFps, candidate.fpsMilli, candidate.lang, sencHint).getOrNull() ?: continue
             if ((verified.ext == "srt" || verified.ext == "vtt") && verified.resyncNote == null &&
-                !referenceUrl.isNullOrBlank() && referenceUrl != candidate.url && !candidate.matchType.equals("h", true)
+                !candidate.matchType.equals("h", true)
             ) {
-                if (refTextCache == null) {
-                    val (refRaw, refHint) = SubtitleDecoder.rawSubtitleUrl(referenceUrl)
-                    val refBytes = if (refRaw != referenceUrl) downloadBytes(refRaw) ?: downloadBytes(referenceUrl) else downloadBytes(referenceUrl)
-                    refTextCache = refBytes?.let {
-                        val u = runCatching { SubtitleFiles.unpack(it) }.getOrDefault(it)
-                        SubtitleDecoder.decode(u, null, refHint)
+                val effectiveRefUrl = referenceUrl?.takeIf { it.isNotBlank() && it != candidate.url }
+                    ?: if (allSubsForConsensus.isNotEmpty()) {
+                        pickConsensusReferenceCandidates(allSubsForConsensus, candidate.url, originalLang, releaseText, videoId, 1).firstOrNull()?.url
+                    } else null
+                if (!effectiveRefUrl.isNullOrBlank()) {
+                    if (refTextCache == null) {
+                        val (refRaw, refHint) = SubtitleDecoder.rawSubtitleUrl(effectiveRefUrl)
+                        val refBytes = if (refRaw != effectiveRefUrl) downloadBytes(refRaw) ?: downloadBytes(effectiveRefUrl) else downloadBytes(effectiveRefUrl)
+                        refTextCache = refBytes?.let {
+                            val u = runCatching { SubtitleFiles.unpack(it) }.getOrDefault(it)
+                            SubtitleDecoder.decode(u, null, refHint)
+                        }
                     }
-                }
-                if (refTextCache != null) {
-                    val synced = autoSyncAgainstReference(verified.content, refTextCache!!)
-                    if (synced != null) {
-                        val (scale, offsetMs, note) = synced
-                        verified = verified.copy(
-                            content = applyScaleAndOffset(verified.content, verified.ext == "vtt", scale, offsetMs),
-                            resyncNote = note,
-                        )
+                    if (refTextCache != null) {
+                        val synced = autoSyncAgainstReference(verified.content, refTextCache!!)
+                        if (synced != null) {
+                            val (scale, offsetMs, note) = synced
+                            verified = verified.copy(
+                                content = applyScaleAndOffset(verified.content, verified.ext == "vtt", scale, offsetMs),
+                                resyncNote = note,
+                            )
+                        }
                     }
                 }
             }

@@ -62,7 +62,14 @@ object StreamsResolver {
                 found += Triple(s, e1, e2)
             }
         }
-        if (found.isEmpty()) return 1
+        if (found.isEmpty()) {
+            val seasonOnly = Regex("\\b(?:season[\\s._-]*(\\d{1,2})|s(\\d{2}))\\b", RegexOption.IGNORE_CASE)
+            val seasons = seasonOnly.findAll(text)
+                .mapNotNull { (it.groupValues[1].ifEmpty { it.groupValues[2] }).toIntOrNull() }
+                .toList()
+            if (seasons.isNotEmpty() && ep.first !in seasons) return 0
+            return 1
+        }
         return if (found.any { (s, e1, e2) -> s == ep.first && ep.second in e1..e2 }) 2 else 0
     }
 
@@ -73,11 +80,14 @@ object StreamsResolver {
             .replace(Regex("[^a-z0-9\\s]"), " ")
             .split(Regex("\\s+"))
             .filter { it.length >= 2 && it !in stopWords }
-        if (tokens.isEmpty()) return 1
-        val release = (stream.filename ?: stream.description.ifBlank { stream.title })
+        if (tokens.isEmpty()) return 1 // Safe for non-Latin localized titles (e.g. Korean)
+        val releaseTokens = (stream.filename ?: stream.description.ifBlank { stream.title })
             .lowercase()
             .replace(Regex("[^a-z0-9\\s]"), " ")
-        val matches = tokens.count { it in release }
+            .split(Regex("\\s+"))
+            .filter { it.length >= 2 }
+            .toSet()
+        val matches = tokens.count { it in releaseTokens }
         return when {
             matches == 0 -> 0
             matches == tokens.size || (tokens.size >= 2 && matches >= 2) -> 2
@@ -298,7 +308,7 @@ object StreamsResolver {
                                 eligible(it) && (preferred == null || matchesAutomaticLanguage(it, preferred))
                             }) {
                                 waitingForEarlier = true
-                                mainHandler.postDelayed({ tryStart(allowGaps = true) }, 800)
+                                mainHandler.postDelayed({ tryStart(allowGaps = true) }, 3_500)
                             }
                         }
                     }
