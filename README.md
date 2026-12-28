@@ -1,3 +1,9 @@
+> [!IMPORTANT]
+> **This repository has been archived and superseded by [Vesper (`mountaincastle47/Vesper`)](https://github.com/mountaincastle47/Vesper).**
+>
+> All five platforms (Windows, LG webOS Standard & Direct Zero-P2P, Android TV, and Android Mobile) are now unified in a single monorepo with shared core logic and unified releases.
+> Download the latest installers, IPKs, and APKs at **[Vesper Releases](https://github.com/mountaincastle47/Vesper/releases/latest)**.
+
 <div align="center">
   <h1>Alder Mobile</h1>
   <p><b>Native, touch-first Stremio client for Android phones — built with Kotlin, Jetpack Compose (Material 3), and Media3, adapted from <a href="https://github.com/aradhyas8/Alder">Alder</a> for Android TV.</b></p>
